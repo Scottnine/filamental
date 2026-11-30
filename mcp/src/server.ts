@@ -2,10 +2,14 @@
 // Tool definitions and implementations. Entry point wires this to a transport.
 
 import { randomUUID } from 'crypto'
-import { readFileSync, statSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'fs'
-import { join, dirname, resolve, sep } from 'path'
+import {
+  readFileSync, statSync, writeFileSync, mkdirSync, existsSync, unlinkSync, readdirSync,
+  openSync, closeSync, ftruncateSync, writeSync, renameSync,
+} from 'fs'
+import { join, dirname, resolve, sep, basename } from 'path'
 import { helpWorldDir } from './paths.js'
 import { freeCapReached, NODE_LIMIT_MESSAGE } from './freeCap.js'
+import { categoryDir, classificationKey, fileInto, folderName, loadVocabulary, unknownCategory } from './filing.js'
 // Compiled from ai-briefing/*.md. Sent in the initialize response so the client
 // hands it to the model at connect time and no user has to install a skill file.
 import { INSTRUCTIONS } from './briefing.generated.js'
@@ -68,14 +72,20 @@ function buildFtsQuery(q: string): string {
     .join(' ')
 }
 
+/** The property formats the app's register knows (PropertyFieldType in src/types). */
+const PROPERTY_FIELDS = [
+  'text', 'number', 'yesno', 'date', 'choice', 'tags', 'link', 'email', 'phone', 'rating3', 'rating5', 'key',
+] as const
+
 function str(v: unknown): string {
   return v == null ? '' : String(v)
 }
 
 // ── File helpers ──────────────────────────────────────────────────────────────
 
+/** As the app names a file (sanitise_filename in commands.rs): letters in any script are kept, so "café" stays. */
 function sanitiseFilename(name: string): string {
-  const cleaned = name.replace(/[^a-zA-Z0-9\-_]/g, '_').replace(/^_+|_+$/g, '')
+  const cleaned = name.replace(/[^\p{Alphabetic}\p{N}\-_]/gu, '_').replace(/^_+|_+$/g, '')
   return cleaned.length === 0 ? 'node' : cleaned
 }
 
@@ -180,26 +190,59 @@ export function serialiseMarkdownOver(node: NodeRecord, body: string, existing: 
   return `---\n${yaml.dump(merged, { lineWidth: -1, schema: PLAIN_YAML })}---\n\n${body.trim()}`
 }
 
-/** Every rewrite of an existing note goes through here, never through serialiseMarkdown. */
+/**
+ * Every rewrite of an existing note goes through here, never through serialiseMarkdown.
+ * It opens the note without creating it: a note the app has just filed into another folder
+ * is followed or the write fails, and a second copy is never left at the path it moved from.
+ */
 function writeNodeFile(filePath: string, node: NodeRecord, body: string): void {
-  let existing = ''
-  try { existing = readFileSync(filePath, 'utf-8') } catch { /* gone: written fresh */ }
-  writeFileSync(filePath, serialiseMarkdownOver(node, body, existing), 'utf-8')
+  const fd = openSync(filePath, 'r+')
+  try {
+    const text = serialiseMarkdownOver(node, body, readFileSync(fd, 'utf-8'))
+    ftruncateSync(fd, 0)
+    writeSync(fd, text, 0, 'utf-8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// Earlier builds of this server wrote null for both, which the app's index then held as the
+// text "null". Either reads as the app's default (vault.rs does the same): atomic, and ''.
+const compositionMode = (v: unknown) => (v == null || v === '' || v === 'null' ? 'atomic' : str(v))
+const childViewId = (v: unknown) => (v == null || v === 'null' ? '' : str(v))
+
+/**
+ * Properties passed to an update merge into the node's own: each key passed takes its value,
+ * an empty value removes the key, and every other key stays, so a property such as the node's
+ * nebula is never dropped by an update that did not mention it.
+ */
+export function mergeProperties(current: Record<string, string>, given: Record<string, unknown>): Record<string, string> {
+  const merged = { ...current }
+  for (const [key, value] of Object.entries(given)) {
+    if (value == null || String(value).trim() === '') delete merged[key]
+    else merged[key] = String(value)
+  }
+  return merged
+}
+
+/** A node as the app's index holds it, with those two fields read as the app reads them. */
+function indexedNode(json: string): Record<string, unknown> {
+  const data = JSON.parse(json || '{}') as Record<string, unknown>
+  return { ...data, composition_mode: compositionMode(data.composition_mode), child_view_id: childViewId(data.child_view_id) }
 }
 
 export function parseMarkdownFile(filePath: string): { node: NodeRecord; body: string } {
   const raw = readFileSync(filePath, 'utf-8')
 
-  // Split on opening --- and closing ---
-  const openIdx = raw.indexOf('---\n')
-  if (openIdx !== 0) throw new Error('No YAML frontmatter found')
-  const closeIdx = raw.indexOf('\n---\n', 4)
-  if (closeIdx === -1) throw new Error('Frontmatter closing delimiter not found')
+  // As the app reads a note (split_frontmatter in vault.rs): a byte-order mark, Windows line
+  // endings and a closing --- at the very end are all allowed.
+  const match = /^﻿?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)
+  if (!match) throw new Error('No YAML frontmatter found')
+  // The blank line every writer leaves after the closing --- is not part of the notes.
+  const body = raw.slice(match[0].length).replace(/^\r?\n/, '')
 
-  const yamlPart = raw.slice(4, closeIdx)
-  const body = raw.slice(closeIdx + 5) // skip \n---\n
-
-  const fm = yaml.load(yamlPart, { schema: PLAIN_YAML }) as Record<string, unknown>
+  const fm = yaml.load(match[1], { schema: PLAIN_YAML }) as Record<string, unknown>
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) throw new Error('Frontmatter is not a mapping')
 
   const relationships: RelationshipRecord[] = ((fm['relationships'] as unknown[]) ?? []).map(r => {
     const rel = r as Record<string, unknown>
@@ -226,8 +269,8 @@ export function parseMarkdownFile(filePath: string): { node: NodeRecord; body: s
     properties: (fm['properties'] as Record<string, string>) ?? {},
     relationships,
     attachments: (fm['attachments'] as string[]) ?? [],
-    composition_mode: (fm['composition_mode'] as string | null) ?? null,
-    child_view_id: (fm['child_view_id'] as string | null) ?? null,
+    composition_mode: compositionMode(fm['composition_mode']),
+    child_view_id: childViewId(fm['child_view_id']),
     has_notes: Boolean(fm['has_notes']),
   }
 
@@ -235,6 +278,83 @@ export function parseMarkdownFile(filePath: string): { node: NodeRecord; body: s
   if (fm['category'] != null) node.category = String(fm['category'])
 
   return { node, body }
+}
+
+/**
+ * A note read so it can be rewritten. One that will not read is refused, never rebuilt
+ * from the index: the index holds no notes, so writing that back would wipe them.
+ */
+function readNoteForWrite(filePath: string): { node: NodeRecord; body: string } {
+  try {
+    return parseMarkdownFile(filePath)
+  } catch (err) {
+    throw new McpError(
+      ErrorCode.InvalidRequest,
+      `${filePath} could not be read (${err instanceof Error ? err.message : err}), so it was left untouched. ` +
+        'Fix its front matter, then try again.',
+    )
+  }
+}
+
+// ── Where a note is now ───────────────────────────────────────────────────────
+
+/** The project a path sits in: the nearest folder above it that holds `.filamental`. */
+function projectRootOf(path: string): string | null {
+  let dir = dirname(path)
+  for (;;) {
+    if (existsSync(join(dir, '.filamental'))) return dir
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
+  }
+}
+
+/** The note in `dir` or below whose front matter carries `id`. A nested project is not searched. */
+function findNoteById(dir: string, id: string): string | null {
+  let entries
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return null }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (existsSync(join(path, '.filamental'))) continue
+      const found = findNoteById(path, id)
+      if (found) return found
+    } else if (entry.name.toLowerCase().endsWith('.md')) {
+      try {
+        if (readFileSync(path, 'utf-8').includes(id) && parseMarkdownFile(path).node.id === id) return path
+      } catch { /* not a note */ }
+    }
+  }
+  return null
+}
+
+/**
+ * Where a node's note is now. The app files a note into its category's folder (and moves it
+ * whenever its category changes) and its index catches up a moment later, so the path the
+ * index holds can be one the note has just left. Then the note is found by its id, and the
+ * index row follows it. Null when the note is nowhere in the project.
+ */
+function currentNotePath(db: Database.Database, id: string, indexed: string): string | null {
+  if (existsSync(indexed)) return indexed
+  const root = projectRootOf(indexed)
+  const found = root ? findNoteById(root, id) : null
+  if (found) {
+    try { db.prepare('UPDATE entities SET file_path = ? WHERE id = ?').run(found, id) } catch { /* the app's watcher will */ }
+  }
+  return found
+}
+
+/** The note a write goes to. Never a path it has left: writing there would leave a second copy. */
+function notePathForWrite(db: Database.Database, id: string, indexed: string): string {
+  const path = currentNotePath(db, id, indexed)
+  if (!path) {
+    throw new McpError(
+      ErrorCode.InvalidRequest,
+      `The note for node ${id} is not in the project folder. If Filamental is moving it, try again in a moment.`,
+    )
+  }
+  return path
 }
 
 // ── SQLite upsert / delete ────────────────────────────────────────────────────
@@ -364,13 +484,13 @@ export const TOOLS = [
         filter: {
           type: 'object',
           description:
-            'Field filter, Mongo-shaped. Fields: name, type, status, category, ' +
+            'Field filter, Mongo-shaped. Fields: name, type, category, ' +
             'display_name, created, modified, version, or any entity property by ' +
             'bare name (or "properties.<key>" to disambiguate). ' +
             'Field operators: $eq $ne $gt $gte $lt $lte $in $nin $exists $regex. ' +
             'Top level: $and $or $not. A bare value means $eq. ' +
             'Numeric-looking values compare numerically. ' +
-            'Example: {"type":"Person","status":{"$ne":"archived"},"role":{"$in":["dev","lead"]}}',
+            'Example: {"type":"person","stage":{"$ne":"done"},"role":{"$in":["dev","lead"]}}',
         },
       },
     },
@@ -549,11 +669,121 @@ export const TOOLS = [
     },
   },
   {
+    name: 'define_entity_types',
+    annotations: { title: 'Define categories', ...WRITES },
+    description:
+      'Create categories (entity types), the colour-coded node classes that form the legend, or change ' +
+      'the colour or icon of existing ones. A category must exist before a node can use it, and each is ' +
+      'also a folder its notes are filed in. Give each a distinct colour. Propose new ones and wait for ' +
+      'the user\'s agreement before calling this, every time, on a new project or an existing one. ' +
+      'Renaming a category is done in the app, which moves its folder. Returns every category key.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        types: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key:    { type: 'string', description: 'Stable snake_case key written in node files, e.g. "organisation"' },
+              label:  { type: 'string', description: 'Name shown in the app and used for the folder, e.g. "Organisation"' },
+              colour: { type: 'string', description: 'Hex colour, e.g. "#3b82f6"' },
+              icon:   { type: 'string', description: 'Node icon (default "sphere")' },
+              subtypes: {
+                type: 'array',
+                description: 'Sub-categories to add, each a sub-folder; a node uses one as "base/sub", e.g. "business/supplier". Existing ones are kept',
+                items: {
+                  type: 'object',
+                  properties: {
+                    key:    { type: 'string', description: 'snake_case key, e.g. "supplier"' },
+                    label:  { type: 'string', description: 'Name shown and used for the sub-folder, e.g. "Suppliers"' },
+                    colour: { type: 'string', description: 'Hex colour; the category\'s own when absent' },
+                  },
+                  required: ['key', 'label'],
+                },
+              },
+            },
+            required: ['key', 'label'],
+          },
+        },
+      },
+      required: ['types'],
+    },
+  },
+  {
+    name: 'define_connector_types',
+    annotations: { title: 'Define connector types', ...WRITES },
+    description:
+      'Create connector types, or update existing ones. Name each after the relationship ("supplies", ' +
+      '"reports_to", "funds"), never "related_to". physics_attraction is how close it holds its nodes, ' +
+      'from 1 (tightest) to 5 (loosest): give substantive ties 1 or 2 and bookkeeping links 4 or 5. ' +
+      'Propose them and wait for the user\'s agreement before calling this. Define them before drawing ' +
+      'edges. Returns every connector type key.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        connectors: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key:    { type: 'string', description: 'Stable snake_case key written in node files, e.g. "reports_to"' },
+              label:  { type: 'string', description: 'Name shown in the app, e.g. "Reports to"' },
+              colour: { type: 'string', description: 'Hex colour for the line' },
+              directionality: {
+                type: 'string', enum: ['none', 'unidirectional'],
+                description: 'The arrow the app offers by default when someone draws this connector by hand: "unidirectional" an arrow, "none" a plain line (default). Each edge\'s own direction is what is drawn',
+              },
+              physics_attraction: { type: 'integer', minimum: 1, maximum: 5, description: 'How close it holds its two nodes: 1 tightest, 5 loosest, 3 the default' },
+              thickness: { type: 'number', description: 'Visual line thickness only (default 1)' },
+              style: { type: 'string', enum: ['solid', 'dashed'], description: 'Line style (default "solid")' },
+            },
+            required: ['key', 'label'],
+          },
+        },
+      },
+      required: ['connectors'],
+    },
+  },
+  {
+    name: 'define_properties',
+    annotations: { title: 'Define properties', ...WRITES },
+    description:
+      'Add properties to the project\'s register, or change the label, format or options of ones it ' +
+      'has. Any key a node carries joins the register as text by itself, so call this only to give a ' +
+      'property another format, such as a rating, yes/no or a date, or a nicer label. Returns every ' +
+      'property key.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        properties: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key:     { type: 'string', description: 'snake_case key written in node files, e.g. "monthly_spend"' },
+              label:   { type: 'string', description: 'Name shown in the app, e.g. "Monthly spend"' },
+              field:   {
+                type: 'string', enum: [...PROPERTY_FIELDS],
+                description: 'How the value is read and stored: yesno is yes or no, rating3/rating5 like 4/5, date like 2026-03-01, tags comma-separated, choice one of its options, key a value kept out of search (default text)',
+              },
+              options: { type: 'array', items: { type: 'string' }, description: 'The values to pick from, for choice and tags only' },
+            },
+            required: ['key', 'label'],
+          },
+        },
+      },
+      required: ['properties'],
+    },
+  },
+  {
     name: 'get_project_info',
     annotations: { title: 'Get project info', ...READ_ONLY },
     description:
-      'Return summary counts (nodes, edges) and the top-level entity and ' +
-      'connector type names configured for this project.',
+      'Return the project folder\'s path, summary counts (nodes, edges), the category and connector type keys, and the ' +
+      'project\'s properties: each key with its label, field type and any options. Use those keys ' +
+      'and formats when setting properties: yesno is yes or no, rating3/rating5 is like 3/5, tags ' +
+      'are comma-separated, choice is one of its options.',
     inputSchema: {
       type: 'object' as const,
       properties: {},
@@ -573,11 +803,13 @@ export const TOOLS = [
           type: 'string',
           description: 'Optional title shown on the graph in place of the name, e.g. to split "Name (qualifier)" over two lines',
         },
-        entity_type: { type: 'string', description: 'Entity type key (default "unclassified")' },
-        status: { type: 'string', enum: ['active', 'archived'], description: 'Node status (default "active")' },
+        entity_type: {
+          type: 'string',
+          description: 'Category key from list_node_types (default "unclassified"); a sub-category as base/sub, e.g. "person/employee". The note is filed in that category\'s folder.',
+        },
         properties: {
           type: 'object',
-          description: 'Key/value string pairs',
+          description: 'Key/value string pairs for structured facts (contact details, amounts, yes/no, ratings), using the property keys and formats get_project_info lists. A new key is added to the project\'s properties as text by itself; define_properties gives it another format. A "nebula" property names the nebula (group) the node belongs to.',
           additionalProperties: { type: 'string' },
         },
         relationships: {
@@ -597,7 +829,6 @@ export const TOOLS = [
           },
         },
         notes:  { type: 'string', description: 'Markdown body text' },
-        folder: { type: 'string', description: 'Subfolder path relative to the project folder' },
       },
       required: ['name'],
     },
@@ -607,7 +838,8 @@ export const TOOLS = [
     annotations: { title: 'Update node', ...REPLACES_OR_DELETES },
     description:
       'Update an existing node. Only supplied fields are changed; omitted fields retain their current values. ' +
-      'Providing relationships or properties replaces the entire array/map. ' +
+      'properties merge into the node\'s own: each key you pass is set, an empty value removes ' +
+      'that key, and the rest are kept. relationships, if passed, replace the whole list. ' +
       'To rename a nebula use rename_nebula, never this tool on one member. ' +
       'Returns { id, file_path }.',
     inputSchema: {
@@ -616,7 +848,6 @@ export const TOOLS = [
         id:          { type: 'string', description: 'UUID of the node to update' },
         name:        { type: 'string', description: 'New node name (max 200 chars)' },
         entity_type: { type: 'string' },
-        status:      { type: 'string', enum: ['active', 'archived'] },
         properties:  { type: 'object', additionalProperties: { type: 'string' } },
         relationships: {
           type: 'array',
@@ -661,8 +892,10 @@ export const TOOLS = [
     name: 'delete_node',
     annotations: { title: 'Delete node', ...REPLACES_OR_DELETES },
     description:
-      'Delete a node from the project. Removes the markdown file and all references ' +
-      'from the SQLite index (entities, FTS, relationships). Returns { deleted: true, file_path }.',
+      'Delete a node from the project, permanently: its markdown file is deleted, not moved to a ' +
+      'bin, and this cannot be undone from Filamental, so confirm with the user first. Other notes\' ' +
+      'connections to it are removed and their [[links]] to it become plain text. ' +
+      'Returns { deleted: true, file_path }.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -770,7 +1003,7 @@ export const TOOLS = [
         },
         entity_type: { type: 'string', description: 'Entity type for the new node' },
         folder:      { type: 'string', description: 'Folder for the new file, relative to the project folder' },
-        rel_type:    { type: 'string', description: 'Connector type (default "includes")' },
+        rel_type:    { type: 'string', description: 'Connector type key (default "universal")' },
         direction: {
           type: 'string',
           enum: ['none', 'outgoing', 'incoming', 'bidirectional'],
@@ -1055,7 +1288,7 @@ export function toolSearchNodes(
   }))
 }
 
-function toolGetNode(
+export function toolGetNode(
   db: Database.Database,
   args: Record<string, unknown>,
 ): unknown {
@@ -1068,11 +1301,11 @@ function toolGetNode(
     throw new McpError(ErrorCode.InvalidParams, `Node not found: ${id}`)
   }
 
-  const data = JSON.parse(str(row['data_json'])) as Record<string, unknown>
+  const data = indexedNode(str(row['data_json']))
 
   let notes = ''
   try {
-    notes = parseMarkdownFile(str(row['file_path'])).body
+    notes = parseMarkdownFile(currentNotePath(db, id, str(row['file_path'])) ?? str(row['file_path'])).body
   } catch {
     // file unreadable — return metadata without notes
   }
@@ -1145,7 +1378,7 @@ function matchesDirectionFilter(effective: string, filter: string): boolean {
   }
 }
 
-function toolGetConnections(
+export function toolGetConnections(
   db: Database.Database,
   args: Record<string, unknown>,
 ): unknown {
@@ -1159,7 +1392,7 @@ function toolGetConnections(
   // the connector was drawn, so it must not decide what the caller sees.
   const rows = db.prepare(`
     SELECT r.edge_id, r.source_id, r.target_id, r.rel_type, r.direction,
-           r.label, r.properties_json,
+           r.label, r.influence, r.properties_json,
            se.name AS source_name, se.entity_type AS source_type,
            te.name AS target_name, te.entity_type AS target_type
     FROM relationships r
@@ -1185,6 +1418,7 @@ function toolGetConnections(
         other:      other,
         direction:  effectiveDirection(str(r['direction']), sourceId, id),
         label:      r['label'] != null ? str(r['label']) : null,
+        influence:  r['influence'] != null ? str(r['influence']) : 'normal',
         properties: JSON.parse(str(r['properties_json']) || '{}') as Record<string, string>,
         // Which node's .md file physically holds this relationship. Needed only
         // when editing the file directly; it says nothing about the arrow.
@@ -1248,7 +1482,7 @@ function toolGetSubgraph(
 
   const nodes = [...visitedNodes].flatMap(nodeId => {
     const row = nodeStmt.get(nodeId) as Row | undefined
-    return row ? [JSON.parse(str(row['data_json'])) as object] : []
+    return row ? [indexedNode(str(row['data_json']))] : []
   })
 
   const edges = collectedEdges.map(r => ({
@@ -1476,7 +1710,7 @@ export function toolGetContext(
     const data = JSON.parse(str(row['data_json']) || '{}') as Record<string, unknown>
     let body = ''
     try {
-      body = parseMarkdownFile(str(row['file_path'])).body.trim()
+      body = parseMarkdownFile(currentNotePath(db, id, str(row['file_path'])) ?? str(row['file_path'])).body.trim()
     } catch {
       // Unreadable or unparseable file — keep the node, drop the text.
     }
@@ -1634,6 +1868,182 @@ function toolListConnectorTypes(vaultPath: string): unknown {
   }
 }
 
+// ── Defining the vocabulary ───────────────────────────────────────────────────
+// As the in-app AI does it (`mergeEntityTypes` / `mergeConnectorTypes` in
+// src/ai/typeDefinitions.ts): a key already there keeps every setting the call does not
+// pass. The app's watcher sees the file change and every window reloads it.
+
+/** The app's palette for a category given no colour (TYPE_COLOURS in backup.rs). */
+const TYPE_COLOURS = ['#3b82f6', '#22c55e', '#f97316', '#a855f7', '#06b6d4', '#ef4444', '#eab308', '#ec4899', '#14b8a6', '#8b5cf6']
+
+type Def = Record<string, unknown>
+
+function readVocabularyFile(vaultPath: string, file: string): Record<string, Def> {
+  try {
+    const parsed = JSON.parse(readFileSync(join(vaultPath, '.filamental', file), 'utf-8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeVocabularyFile(vaultPath: string, file: string, data: Record<string, Def>): void {
+  mkdirSync(join(vaultPath, '.filamental'), { recursive: true })
+  writeFileSync(join(vaultPath, '.filamental', file), JSON.stringify(data, null, 2), 'utf-8')
+}
+
+/** The definitions passed, each with a usable key, or a refusal naming what is wrong. */
+function definitions(raw: unknown, what: string): Def[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new McpError(ErrorCode.InvalidParams, `${what} must be a non-empty array`)
+  return raw.map((d) => {
+    const def = (d ?? {}) as Def
+    const key = classificationKey(str(def.key) || str(def.label))
+    if (!key) throw new McpError(ErrorCode.InvalidParams, `Each of ${what} needs a key made of letters or digits`)
+    if (!str(def.label).trim()) throw new McpError(ErrorCode.InvalidParams, `"${key}" needs a label`)
+    return { ...def, key, label: str(def.label).trim() }
+  })
+}
+
+export function toolDefineEntityTypes(vaultPath: string, args: Record<string, unknown>): unknown {
+  const defs = definitions(args.types, 'types')
+  const current = readVocabularyFile(vaultPath, 'entity_types.json')
+  // A new label would leave the category's folder behind, and the app would read that
+  // folder as a second category, so renaming stays in the app, which moves the folder.
+  const folderOf = (label: string) => folderName(label).toLowerCase()
+  const renames: string[] = []
+  const subsOf = new Map<string, Def[]>()
+  for (const d of defs) {
+    const was = current[d.key as string]
+    if (was && folderOf(str(was.label || d.key)) !== folderOf(d.label as string)) renames.push(`"${str(was.label || d.key)}" to "${d.label}"`)
+    if (d.subtypes == null || (Array.isArray(d.subtypes) && d.subtypes.length === 0)) continue
+    const subs = definitions(d.subtypes, `subtypes of "${d.key}"`)
+    subsOf.set(d.key as string, subs)
+    const known = (was?.subtypes ?? {}) as Record<string, Def>
+    for (const s of subs) {
+      const old = known[s.key as string]
+      if (old && folderOf(str(old.label || s.key)) !== folderOf(s.label as string)) renames.push(`"${str(old.label || s.key)}" to "${s.label}"`)
+    }
+  }
+  if (renames.length > 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Renaming a category is done in Filamental, which moves its folder too: ${renames.join(', ')}. Nothing was changed.`,
+    )
+  }
+  let fresh = 0
+  for (const d of defs) {
+    const key = d.key as string
+    const existing = current[key] ?? {}
+    const subtypes = { ...((existing.subtypes ?? {}) as Record<string, Def>) }
+    for (const s of subsOf.get(key) ?? []) {
+      const colour = str(s.colour) || str(subtypes[s.key as string]?.colour)
+      subtypes[s.key as string] = { ...subtypes[s.key as string], label: s.label, ...(colour ? { colour } : {}) }
+    }
+    current[key] = {
+      colour: str(d.colour) || str(existing.colour) ||
+        TYPE_COLOURS[(Object.keys(current).length + fresh++) % TYPE_COLOURS.length],
+      default_properties: existing.default_properties ?? {},
+      icon:     str(d.icon) || str(existing.icon) || 'sphere',
+      label:    d.label,
+      subtypes,
+      ...(existing.description != null ? { description: existing.description } : {}),
+    }
+  }
+  writeVocabularyFile(vaultPath, 'entity_types.json', current)
+  return { entity_types: Object.keys(current) }
+}
+
+export function toolDefineConnectorTypes(vaultPath: string, args: Record<string, unknown>): unknown {
+  const defs = definitions(args.connectors, 'connectors')
+  const current = readVocabularyFile(vaultPath, 'connector_types.json')
+  const num = (v: unknown, fallback: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+  for (const d of defs) {
+    const key = d.key as string
+    const existing = current[key] ?? {}
+    current[key] = {
+      ...existing,
+      colour:             str(d.colour) || existing.colour || '#22c55e',
+      directionality:     d.directionality === 'unidirectional' || d.directionality === 'none'
+        ? d.directionality : existing.directionality ?? 'none',
+      label:              d.label,
+      line_weight_override: existing.line_weight_override ?? null,
+      // 1 holds its nodes tightest, 5 loosest (attractionToEdgeConfig in the app).
+      physics_attraction: Math.min(5, Math.max(1, Math.round(num(d.physics_attraction, existing.physics_attraction ?? 3) as number))),
+      rest_length:        existing.rest_length ?? 150,
+      style:              d.style === 'dashed' || d.style === 'solid' ? d.style : existing.style ?? 'solid',
+      subtypes:           existing.subtypes ?? {},
+      thickness:          num(d.thickness, existing.thickness ?? 1),
+      trigger:            existing.trigger ?? null,
+    }
+  }
+  writeVocabularyFile(vaultPath, 'connector_types.json', current)
+  return { connector_types: Object.keys(current) }
+}
+
+/**
+ * Merges into the property register (`.filamental/properties.json`) as the app's register
+ * does: a known key keeps its place and takes the new label, format and options; a new one
+ * goes on the end. The app adopts every key notes carry as text, so this is for formats.
+ */
+export function toolDefineProperties(vaultPath: string, args: Record<string, unknown>): unknown {
+  const raw = args.properties
+  if (!Array.isArray(raw) || raw.length === 0) throw new McpError(ErrorCode.InvalidParams, 'properties must be a non-empty array')
+  const file = join(vaultPath, '.filamental', 'properties.json')
+  let register: Def[] = []
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf-8'))
+    if (Array.isArray(parsed?.properties)) register = parsed.properties
+  } catch { /* no register yet */ }
+  for (const d of raw.map(d => (d ?? {}) as Def)) {
+    const label = str(d.label).trim()
+    const key = str(d.key).trim() || classificationKey(label)
+    if (!key || !label) throw new McpError(ErrorCode.InvalidParams, 'Each property needs a key and a label')
+    if (key === 'nebula' || key.startsWith('_')) {
+      throw new McpError(ErrorCode.InvalidParams, `"${key}" is kept by Filamental and is not a property of the register`)
+    }
+    const field = (PROPERTY_FIELDS as readonly string[]).includes(str(d.field)) ? str(d.field) : 'text'
+    const options = Array.isArray(d.options) ? d.options.map(str).filter(Boolean) : []
+    const def: Def = { key, label, field, ...(options.length > 0 && (field === 'choice' || field === 'tags') ? { options } : {}) }
+    const at = register.findIndex(p => p.key === key)
+    if (at >= 0) register[at] = def
+    else register.push(def)
+  }
+  mkdirSync(join(vaultPath, '.filamental'), { recursive: true })
+  writeFileSync(file, JSON.stringify({ version: 1, properties: register }, null, 2), 'utf-8')
+  return { properties: register.map(p => p.key) }
+}
+
+/** A category key this project has, or none: an unknown one would become a folder, and so a category. */
+function assertCategory(vaultPath: string, entityType: string): void {
+  const known = unknownCategory(vaultPath, entityType)
+  if (!known) return
+  throw new McpError(
+    ErrorCode.InvalidParams,
+    `Unknown category "${entityType}". This project's categories are: ${known.join(', ') || 'none'}. ` +
+    'Use one of these, or define it first with define_entity_types.',
+  )
+}
+
+/**
+ * Refuses a connector type the project does not define. The app draws such an edge
+ * in its fallback grey with no row in the Connectors panel, so the user has nothing to
+ * recolour or edit: define it first with define_connector_types. A sub-type is a path
+ * under a defined parent ("owns/majority"), so only the first segment is checked. `kept`
+ * are types already on the note: rewriting an edge it has is never refused.
+ */
+function assertConnectorTypes(vaultPath: string, relTypes: string[], kept: string[] = []): void {
+  const defined = Object.keys(toolListConnectorTypes(vaultPath) as Record<string, unknown>)
+  const base = (t: string) => t.split('/')[0]
+  const missing = [...new Set(relTypes.filter(t => !defined.includes(base(t)) && !kept.includes(t)))]
+  if (missing.length === 0) return
+  throw new McpError(
+    ErrorCode.InvalidParams,
+    `Unknown connector type ${missing.map(t => `"${t}"`).join(', ')}. This project's connector types ` +
+    `are: ${defined.join(', ') || 'none'}. Use one of these, or define ` +
+    `it first with define_connector_types.`,
+  )
+}
+
 /**
  * The Structure section of an Export for AI file, over the index. The same
  * function the app runs (structureReport.generated.ts), so the two cannot
@@ -1674,7 +2084,7 @@ export function toolGetStructureReport(db: Database.Database, vaultPath: string)
   }
 }
 
-function toolGetVaultInfo(db: Database.Database, vaultPath: string): unknown {
+export function toolGetVaultInfo(db: Database.Database, vaultPath: string): unknown {
   const nodeRow = db
     .prepare('SELECT COUNT(*) AS node_count FROM entities')
     .get() as Row
@@ -1698,11 +2108,21 @@ function toolGetVaultInfo(db: Database.Database, vaultPath: string): unknown {
     connectorTypes = Object.keys(JSON.parse(raw) as Record<string, unknown>)
   } catch { /* non-fatal */ }
 
+  // The property register (`.filamental/properties.json`): the keys notes already use,
+  // each with its field type, so a value is written the way the app reads it.
+  let properties: unknown[] = []
+  try {
+    const raw = JSON.parse(readFileSync(join(vaultPath, '.filamental', 'properties.json'), 'utf-8'))
+    if (Array.isArray(raw?.properties)) properties = raw.properties
+  } catch { /* non-fatal */ }
+
   return {
+    path:            resolve(vaultPath),
     node_count:      nodeCount,
     edge_count:      edgeCount,
     entity_types:    entityTypes,
     connector_types: connectorTypes,
+    properties,
   }
 }
 
@@ -1717,12 +2137,12 @@ export function toolCreateNode(
   // The free plan's node cap, as the app applies it (see freeCap.ts).
   if (freeCapReached(db, vaultPath)) throw new McpError(ErrorCode.InvalidRequest, NODE_LIMIT_MESSAGE)
   const entityType = typeof args.entity_type === 'string' ? args.entity_type : 'unclassified'
-  const status = args.status === 'archived' ? 'archived' : 'active'
   const properties = (args.properties as Record<string, string>) ?? {}
   const notes = typeof args.notes === 'string' ? args.notes : ''
-  const folder = typeof args.folder === 'string' ? args.folder : ''
 
+  assertCategory(vaultPath, entityType)
   const relationships = parseRelationships((args.relationships as unknown[]) ?? [])
+  assertConnectorTypes(vaultPath, relationships.map(r => r.rel_type))
 
   const id = randomUUID()
   const now = new Date().toISOString()
@@ -1731,7 +2151,7 @@ export function toolCreateNode(
     id,
     name,
     entity_type: entityType,
-    status,
+    status: 'active',
     created: now,
     modified: now,
     modified_by: 'filamental-mcp',
@@ -1739,26 +2159,16 @@ export function toolCreateNode(
     properties,
     relationships,
     attachments: [],
-    composition_mode: null,
-    child_view_id: null,
+    composition_mode: 'atomic',
+    child_view_id: '',
     has_notes: notes.trim().length > 0,
   }
   if (typeof args.display_name === 'string' && args.display_name !== '') node.display_name = args.display_name
 
-  const safeFilename = sanitiseFilename(name)
-  const resolvedVault = resolve(vaultPath)
-  const folderPath = folder ? resolve(vaultPath, folder) : resolvedVault
-
-  if (folder) {
-    if (folderPath !== resolvedVault && !folderPath.startsWith(resolvedVault + sep)) {
-      throw new McpError(ErrorCode.InvalidParams, 'folder must stay inside the project folder')
-    }
-  }
-
+  // A category is a folder: the note is written straight into its category's (filing.ts).
+  const folderPath = categoryDir(resolve(vaultPath), loadVocabulary(vaultPath), entityType)
   mkdirSync(folderPath, { recursive: true })
-
-  const basePath = join(folderPath, `${safeFilename}.md`)
-  const filePath = findAvailablePath(basePath)
+  const filePath = findAvailablePath(join(folderPath, `${sanitiseFilename(name)}.md`))
 
   const markdown = serialiseMarkdown(node, notes)
   writeFileSync(filePath, markdown, 'utf-8')
@@ -1782,19 +2192,9 @@ export function toolUpdateNode(
 
   if (!entityRow) throw new McpError(ErrorCode.InvalidParams, `Node not found: ${id}`)
 
-  const filePath = str(entityRow['file_path'])
-  let existingNode: NodeRecord
-  let existingBody: string
-
-  try {
-    const parsed = parseMarkdownFile(filePath)
-    existingNode = parsed.node
-    existingBody = parsed.body
-  } catch {
-    // Fall back to data_json if file is unreadable
-    existingNode = JSON.parse(str(entityRow['data_json'])) as NodeRecord
-    existingBody = ''
-  }
+  const filePath = notePathForWrite(db, id, str(entityRow['file_path']))
+  const { node: existingNode, body } = readNoteForWrite(filePath)
+  let existingBody = body
 
   // Snapshot before applying changes so we can skip the write if nothing changed
   const beforeSnapshot = JSON.stringify({
@@ -1808,20 +2208,22 @@ export function toolUpdateNode(
   const beforeBody = existingBody
 
   // Apply updates — only mutate supplied fields
+  const oldName = existingNode.name
+  const oldType = existingNode.entity_type
   if (typeof args.name === 'string') {
     existingNode.name = validateName(args.name)
   }
-  if (typeof args.entity_type === 'string') {
+  if (typeof args.entity_type === 'string' && args.entity_type !== oldType) {
+    assertCategory(vaultPath, args.entity_type)
     existingNode.entity_type = args.entity_type
   }
-  if (args.status === 'active' || args.status === 'archived') {
-    existingNode.status = args.status
-  }
   if (args.properties != null) {
-    existingNode.properties = args.properties as Record<string, string>
+    existingNode.properties = mergeProperties(existingNode.properties, args.properties as Record<string, unknown>)
   }
   if (Array.isArray(args.relationships)) {
-    existingNode.relationships = parseRelationships(args.relationships as unknown[])
+    const next = parseRelationships(args.relationships as unknown[])
+    assertConnectorTypes(vaultPath, next.map(r => r.rel_type), existingNode.relationships.map(r => r.rel_type))
+    existingNode.relationships = next
   }
   if (typeof args.notes === 'string') {
     existingBody = args.notes
@@ -1851,9 +2253,44 @@ export function toolUpdateNode(
 
   writeNodeFile(filePath, existingNode, existingBody)
 
-  upsertEntity(db, existingNode, filePath, existingBody)
+  // As the app does it: a renamed note's file takes the new name, a note whose category
+  // changed moves to that category's folder, and every [[link]] to the old name follows.
+  let finalPath = filePath
+  if (existingNode.name !== oldName) {
+    const stem = sanitiseFilename(existingNode.name)
+    if (stem !== basename(finalPath, '.md')) {
+      const renamed = findAvailablePath(join(dirname(finalPath), `${stem}.md`))
+      renameSync(finalPath, renamed)
+      finalPath = renamed
+    }
+  }
+  if (existingNode.entity_type !== oldType && existingNode.category !== 'bridge') {
+    finalPath = fileInto(resolve(vaultPath), finalPath, existingNode.entity_type, findAvailablePath)
+  }
 
-  return { id, file_path: filePath }
+  upsertEntity(db, existingNode, finalPath, existingBody)
+  if (existingNode.name !== oldName) renameLinks(db, id, oldName, existingNode.name)
+
+  return { id, file_path: finalPath }
+}
+
+/** `rename_entity_references` in the app: every other note's `[[old]]` becomes `[[new]]`. */
+function renameLinks(db: Database.Database, id: string, oldName: string, newName: string): void {
+  const from = `[[${oldName}]]`
+  const to   = `[[${newName}]]`
+  const rows = db.prepare('SELECT id, file_path FROM entities WHERE id != ?').all(id) as Row[]
+  for (const row of rows) {
+    const path = currentNotePath(db, str(row['id']), str(row['file_path']))
+    if (!path || !path.toLowerCase().endsWith('.md')) continue
+    let text: string
+    try { text = readFileSync(path, 'utf-8') } catch { continue }
+    if (!text.includes(from)) continue
+    writeFileSync(path, text.split(from).join(to), 'utf-8')
+    try {
+      const { node, body } = parseMarkdownFile(path)
+      upsertEntity(db, node, path, body)
+    } catch { /* the app re-reads it */ }
+  }
 }
 
 /**
@@ -1888,7 +2325,7 @@ export function toolRenameNebula(
     // The file is the truth; the index only finds the candidates.
     let properties: Record<string, string>
     try {
-      properties = parseMarkdownFile(str(row['file_path'])).node.properties ?? {}
+      properties = parseMarkdownFile(currentNotePath(db, str(row['id']), str(row['file_path'])) ?? str(row['file_path'])).node.properties ?? {}
     } catch {
       try { properties = (JSON.parse(str(row['data_json'])).properties ?? {}) as Record<string, string> }
       catch { continue }
@@ -1906,7 +2343,7 @@ export function toolRenameNebula(
   return { from, to, members }
 }
 
-function toolDeleteNode(
+export function toolDeleteNode(
   db: Database.Database,
   args: Record<string, unknown>,
 ): unknown {
@@ -1919,7 +2356,8 @@ function toolDeleteNode(
 
   if (!entityRow) throw new McpError(ErrorCode.InvalidParams, `Node not found: ${id}`)
 
-  const filePath = str(entityRow['file_path'])
+  const filePath = currentNotePath(db, id, str(entityRow['file_path'])) ?? str(entityRow['file_path'])
+  const name = str((db.prepare('SELECT name FROM entities WHERE id = ?').get(id) as Row | undefined)?.['name'])
 
   try {
     if (existsSync(filePath)) {
@@ -1930,14 +2368,41 @@ function toolDeleteNode(
   }
 
   deleteEntity(db, id)
+  forgetNode(db, id, name)
 
   return { deleted: true, file_path: filePath }
 }
 
+/**
+ * As the app deletes (`delete_and_hold`): every other note loses its connections to the
+ * deleted node, and its `[[links]]` to it become plain words, so nothing points at a
+ * node that is gone.
+ */
+function forgetNode(db: Database.Database, id: string, name: string): void {
+  const link = `[[${name}]]`
+  const rows = db.prepare('SELECT id, file_path FROM entities').all() as Row[]
+  for (const row of rows) {
+    const path = currentNotePath(db, str(row['id']), str(row['file_path']))
+    if (!path || !path.toLowerCase().endsWith('.md')) continue
+    let note: { node: NodeRecord; body: string }
+    try { note = parseMarkdownFile(path) } catch { continue }
+    const kept = note.node.relationships.filter(r => r.target !== id)
+    const body = name && note.body.includes(link) ? note.body.split(link).join(name) : note.body
+    if (kept.length === note.node.relationships.length && body === note.body) continue
+    note.node.relationships = kept
+    note.node.modified = new Date().toISOString()
+    note.node.modified_by = 'filamental-mcp'
+    note.node.version += 1
+    writeNodeFile(path, note.node, body)
+    upsertEntity(db, note.node, path, body)
+  }
+}
+
 // ── Edge tool implementations ─────────────────────────────────────────────────
 
-function toolCreateEdge(
+export function toolCreateEdge(
   db: Database.Database,
+  vaultPath: string,
   args: Record<string, unknown>,
 ): unknown {
   const sourceId = String(args.source_id ?? '').trim()
@@ -1947,6 +2412,7 @@ function toolCreateEdge(
   if (!sourceId) throw new McpError(ErrorCode.InvalidParams, 'source_id is required')
   if (!targetId) throw new McpError(ErrorCode.InvalidParams, 'target_id is required')
   if (!relType)  throw new McpError(ErrorCode.InvalidParams, 'rel_type is required')
+  assertConnectorTypes(vaultPath, [relType])
 
   // Verify both nodes exist
   const srcRow = db.prepare('SELECT file_path, data_json FROM entities WHERE id = ?').get(sourceId) as Row | undefined
@@ -1959,18 +2425,8 @@ function toolCreateEdge(
   const existing = db.prepare('SELECT 1 FROM relationships WHERE edge_id = ?').get(edgeId)
   if (existing) throw new McpError(ErrorCode.InvalidParams, `Edge already exists: ${edgeId}`)
 
-  const filePath = str(srcRow['file_path'])
-  let node: NodeRecord
-  let body: string
-
-  try {
-    const parsed = parseMarkdownFile(filePath)
-    node = parsed.node
-    body = parsed.body
-  } catch {
-    node = JSON.parse(str(srcRow['data_json'])) as NodeRecord
-    body = ''
-  }
+  const filePath = notePathForWrite(db, sourceId, str(srcRow['file_path']))
+  const { node, body } = readNoteForWrite(filePath)
 
   const newRel: RelationshipRecord = {
     target:    targetId,
@@ -2011,18 +2467,8 @@ function toolDeleteEdge(
   const srcRow = db.prepare('SELECT file_path, data_json FROM entities WHERE id = ?').get(sourceId) as Row | undefined
   if (!srcRow) throw new McpError(ErrorCode.InvalidParams, `Source node not found: ${sourceId}`)
 
-  const filePath = str(srcRow['file_path'])
-  let node: NodeRecord
-  let body: string
-
-  try {
-    const parsed = parseMarkdownFile(filePath)
-    node = parsed.node
-    body = parsed.body
-  } catch {
-    node = JSON.parse(str(srcRow['data_json'])) as NodeRecord
-    body = ''
-  }
+  const filePath = notePathForWrite(db, sourceId, str(srcRow['file_path']))
+  const { node, body } = readNoteForWrite(filePath)
 
   const before = node.relationships.length
   node.relationships = node.relationships.filter(
@@ -2159,7 +2605,7 @@ function writeNode(
   upsertEntity(db, node, filePath, body)
 }
 
-/** Load a node from its file, falling back to the index row if the file is bad. */
+/** Load a node from its file for a rewrite. */
 function loadNodeForEdit(
   db: Database.Database,
   id: string,
@@ -2170,17 +2616,8 @@ function loadNodeForEdit(
     .get(id) as Row | undefined
   if (!row) throw new McpError(ErrorCode.InvalidParams, `${what} not found: ${id}`)
 
-  const filePath = str(row['file_path'])
-  try {
-    const parsed = parseMarkdownFile(filePath)
-    return { node: parsed.node, body: parsed.body, filePath }
-  } catch {
-    return {
-      node: JSON.parse(str(row['data_json'])) as NodeRecord,
-      body: '',
-      filePath,
-    }
-  }
+  const filePath = notePathForWrite(db, id, str(row['file_path']))
+  return { ...readNoteForWrite(filePath), filePath }
 }
 
 /**
@@ -2220,7 +2657,9 @@ export function toolExtractSection(
   const newName = typeof args.name === 'string' && args.name.trim()
     ? args.name.trim()
     : section.title
-  const relType = String(args.rel_type ?? 'includes').trim() || 'includes'
+  // Universal by default: every project has it, and it is the one a new node is joined by.
+  const relType = String(args.rel_type ?? 'universal').trim() || 'universal'
+  assertConnectorTypes(vaultPath, [relType])
   const direction = parseDirection(args.direction ?? 'outgoing')
 
   if (args.dry_run === true) {
@@ -2376,7 +2815,7 @@ export function createServer(
   getSchemaHint: () => string | null,
 ): Server {
   const server = new Server(
-    { name: 'filamental', version: '0.2.19' },
+    { name: 'filamental', version: '0.2.21' },
     // `instructions` is delivered in the initialize response and surfaced to the
     // model by the client, so the user does not have to install anything for the
     // assistant to know how a Filamental space works.
@@ -2405,13 +2844,16 @@ export function createServer(
         case 'get_context':          result = toolGetContext(db, a);                     break
         case 'list_node_types':      result = toolListNodeTypes(vaultPath);              break
         case 'list_connector_types': result = toolListConnectorTypes(vaultPath);         break
+        case 'define_entity_types':    result = toolDefineEntityTypes(vaultPath, a);    break
+        case 'define_connector_types': result = toolDefineConnectorTypes(vaultPath, a); break
+        case 'define_properties':      result = toolDefineProperties(vaultPath, a);     break
         case 'get_project_info':
         case 'get_vault_info':       result = toolGetVaultInfo(db, vaultPath);           break // its name before 0.2.16
         case 'create_node':          result = toolCreateNode(db, vaultPath, a);          break
         case 'update_node':          result = toolUpdateNode(db, vaultPath, a);          break
         case 'rename_nebula':        result = toolRenameNebula(db, vaultPath, a);        break
         case 'delete_node':          result = toolDeleteNode(db, a);                     break
-        case 'create_edge':          result = toolCreateEdge(db, a);                     break
+        case 'create_edge':          result = toolCreateEdge(db, vaultPath, a);          break
         case 'delete_edge':          result = toolDeleteEdge(db, a);                     break
         case 'read_skill_guide':
           result = readReferenceDoc('filamental_SKILL.md', 'skill guide')

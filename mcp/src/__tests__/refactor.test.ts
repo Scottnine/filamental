@@ -5,12 +5,12 @@
 
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
 
-import { TOOLS, toolCreateNode, toolExtractSection, toolInlineSection, toolUpdateNode } from '../server.js'
+import { TOOLS, toolCreateEdge, toolCreateNode, toolExtractSection, toolInlineSection, toolUpdateNode } from '../server.js'
 
 /**
  * A writable temp vault. Unlike the read-only fixtures this creates the FTS
@@ -56,6 +56,13 @@ function buildWritableVault() {
     ).run(id, filePath, name, 'Note', 'active', JSON.stringify(data))
     return filePath
   }
+
+  // The connector types these tests write. Anything else is refused, as in a real project.
+  mkdirSync(join(dir, '.filamental'))
+  writeFileSync(
+    join(dir, '.filamental', 'connector_types.json'),
+    JSON.stringify({ universal: { label: 'Universal' }, links: { label: 'Links' }, leads_to: { label: 'Leads to' } }),
+  )
 
   return { db, dir, addNode }
 }
@@ -103,7 +110,7 @@ describe('extract_section', () => {
       assert.match(source, /## Conclusion/)
       assert.match(source, /Closing thoughts\./)
 
-      assert.equal(r.edge.rel_type, 'includes')
+      assert.equal(r.edge.rel_type, 'universal')
       assert.equal(r.edge.direction, 'outgoing')
     } finally {
       db.close()
@@ -385,6 +392,162 @@ describe('create_node and update_node', () => {
       assert.match(readFileSync(titled.file_path, 'utf-8'), /display_name: Ada Lovelace\n/)
       const plain = toolCreateNode(db, dir, { name: 'Plain', display_name: '' }) as { file_path: string }
       assert.doesNotMatch(readFileSync(plain.file_path, 'utf-8'), /display_name/)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a note the app has filed into its category folder', () => {
+  // The app moves a new typed note from the project root into its category's folder, and
+  // its index catches up a moment later. A write in that gap went to the old path and left
+  // a second copy there with the same id and no category.
+  function filedVault() {
+    const vault = buildWritableVault()
+    const from = vault.addNode('n1', 'Discover', 'Discover notes.')
+    vault.addNode('t1', 'Apply', 'Apply notes.')
+    mkdirSync(join(vault.dir, 'Journey Stage'))
+    const to = join(vault.dir, 'Journey Stage', 'Discover.md')
+    renameSync(from, to)
+    return { ...vault, from, to }
+  }
+
+  test('create_edge writes to where the note is now, and the index follows it', () => {
+    const { db, dir, from, to } = filedVault()
+    try {
+      toolCreateEdge(db, dir, { source_id: 'n1', target_id: 't1', rel_type: 'leads_to' })
+      assert.equal(existsSync(from), false, 'no second copy at the old path')
+      const text = readFileSync(to, 'utf-8')
+      assert.match(text, /target: t1/)
+      assert.match(text, /type: Note/)
+      assert.match(text, /Discover notes\./)
+      const row = db.prepare('SELECT file_path FROM entities WHERE id = ?').get('n1') as { file_path: string }
+      assert.equal(row.file_path, to)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('update_node follows the note too', () => {
+    const { db, dir, from, to } = filedVault()
+    try {
+      toolUpdateNode(db, dir, { id: 'n1', properties: { Owner: 'Ops' } })
+      assert.equal(existsSync(from), false)
+      assert.match(readFileSync(to, 'utf-8'), /Owner: Ops/)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a note with Windows line endings is read whole, and its notes survive a write', () => {
+    const { db, dir, to } = filedVault()
+    try {
+      writeFileSync(to, '﻿---\r\nid: n1\r\nname: Discover\r\ntype: Note\r\n---\r\n\r\nLine one.\r\nLine two.\r\n', 'utf-8')
+      toolCreateEdge(db, dir, { source_id: 'n1', target_id: 't1', rel_type: 'leads_to' })
+      const text = readFileSync(to, 'utf-8')
+      assert.match(text, /target: t1/)
+      assert.match(text, /type: Note/)
+      assert.match(text, /Line one\.\r?\nLine two\./)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a note that will not read is left untouched, never rebuilt without its notes', () => {
+    const { db, dir, from, to } = filedVault()
+    try {
+      // Where the index has it, so it is found by path and the read itself fails.
+      rmSync(to)
+      const broken = '---\nid: n1\nname: [unclosed\n---\n\nPrecious notes.\n'
+      writeFileSync(from, broken, 'utf-8')
+      assert.throws(
+        () => toolCreateEdge(db, dir, { source_id: 'n1', target_id: 't1', rel_type: 'leads_to' }),
+        /could not be read/,
+      )
+      assert.throws(() => toolUpdateNode(db, dir, { id: 'n1', properties: { Owner: 'Ops' } }), /could not be read/)
+      assert.equal(readFileSync(from, 'utf-8'), broken)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a note gone from the project is refused, never written fresh', () => {
+    const { db, dir, from, to } = filedVault()
+    try {
+      rmSync(to)
+      assert.throws(
+        () => toolCreateEdge(db, dir, { source_id: 'n1', target_id: 't1', rel_type: 'leads_to' }),
+        /not in the project folder/,
+      )
+      assert.equal(existsSync(from), false)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a connector type the project does not define', () => {
+  // An edge whose type the project doesn't define draws grey with no row in the
+  // Connectors panel, so there is nothing to recolour: refuse it at the door.
+  test('create_edge refuses it, names the types there are, and writes nothing', () => {
+    const { db, dir, addNode } = buildWritableVault()
+    try {
+      const src = addNode('n1', 'Discover', 'Notes.')
+      addNode('t1', 'Apply', 'Notes.')
+      const before = readFileSync(src, 'utf-8')
+      assert.throws(
+        () => toolCreateEdge(db, dir, { source_id: 'n1', target_id: 't1', rel_type: 'informs' }),
+        /Unknown connector type "informs"\. This project's connector types are: universal, links, leads_to/,
+      )
+      assert.equal(readFileSync(src, 'utf-8'), before)
+      toolCreateEdge(db, dir, { source_id: 'n1', target_id: 't1', rel_type: 'links/strong' })
+      assert.match(readFileSync(src, 'utf-8'), /type: links\/strong/)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('create_node and extract_section refuse it before creating anything', () => {
+    const { db, dir, addNode } = buildWritableVault()
+    try {
+      addNode('t1', 'Target', 'Body.')
+      addNode('src', 'Article', ARTICLE)
+      assert.throws(
+        () => toolCreateNode(db, dir, { name: 'New', relationships: [{ target: 't1', rel_type: 'records', direction: 'none' }] }),
+        /Unknown connector type "records"/,
+      )
+      assert.throws(
+        () => toolExtractSection(db, dir, { id: 'src', heading: 'Background', rel_type: 'includes' }),
+        /Unknown connector type "includes"/,
+      )
+      const count = db.prepare('SELECT COUNT(*) AS c FROM entities').get() as { c: number }
+      assert.equal(count.c, 2)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('update_node keeps a type the note already has, and refuses a new unknown one', () => {
+    const { db, dir, addNode } = buildWritableVault()
+    try {
+      addNode('t1', 'Target', 'Body.')
+      const old = addNode('n1', 'Old', 'Body.')
+      writeFileSync(old, readFileSync(old, 'utf-8').replace('version: 1\n',
+        'version: 1\nrelationships:\n- target: t1\n  type: informs\n  direction: none\n  properties: {}\n'), 'utf-8')
+      toolUpdateNode(db, dir, { id: 'n1', relationships: [{ target: 't1', rel_type: 'informs', direction: 'outgoing' }] })
+      assert.match(readFileSync(old, 'utf-8'), /direction: outgoing/)
+      assert.throws(
+        () => toolUpdateNode(db, dir, { id: 'n1', relationships: [{ target: 't1', rel_type: 'records', direction: 'none' }] }),
+        /Unknown connector type "records"/,
+      )
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
