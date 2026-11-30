@@ -60,8 +60,9 @@ describe('server instructions', () => {
       assert.match(instructions, /list_node_types/)
       assert.match(instructions, /get_context/)
       assert.match(instructions, /read_skill_guide/)
-      // Keys vs labels, and the warning that this server cannot define types.
-      assert.match(instructions, /cannot define new types/)
+      // Keys vs labels, and that a missing type is defined, not invented.
+      assert.match(instructions, /define_entity_types/)
+      assert.match(instructions, /define_connector_types/)
       assert.match(instructions, /influence "none" is still a real, drawn connection/i)
     } finally {
       db.close()

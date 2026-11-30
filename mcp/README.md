@@ -54,9 +54,9 @@ when you open another, with no restart. To pin it to one project instead, add
 | `find_path` | The shortest chain of connectors between two nodes, by name or UUID, with how each hop reads |
 | `search_nodes` | Full-text search across names, notes and property values, with an optional field `filter` that also works on its own |
 | `get_node` | One node's full record, notes included |
-| `get_connections` | Every connector on a node, stated from that node's point of view (see [Arrow direction](#arrow-direction)) |
+| `get_connections` | Every connector on a node, stated from that node's point of view (see [Arrow direction](#arrow-direction)), with its influence |
 | `get_subgraph` | Every node and connector within up to 3 hops of a node |
-| `get_project_info` | Node and connector counts, and the classification and connector type names |
+| `get_project_info` | The project folder's path, node and connector counts, the classification and connector type names, and the properties in use with their field types |
 | `list_node_types` | The project's classifications (entity types), with their colours and settings |
 | `list_connector_types` | The project's connector types, with their colours, directions and weights |
 
@@ -64,10 +64,13 @@ when you open another, with no restart. To pin it to one project instead, add
 
 | Tool | What it does |
 |---|---|
-| `create_node` | Create a node: writes its markdown file and updates the index |
-| `update_node` | Change a node. Omitted fields stay as they are; a `properties` or `relationships` you pass replaces the whole set |
+| `define_entity_types` | Add classifications and sub-classifications, or change their colour or icon. Each is also the folder its notes are filed in |
+| `define_connector_types` | Add connector types, or change their colour, arrow, pull (1 tightest to 5 loosest) or style |
+| `define_properties` | Add properties to the project's list, or change their label, format or options (a rating, yes/no, a date). A property a node carries joins the list as text by itself |
+| `create_node` | Create a node: writes its markdown file in its classification's folder and updates the index |
+| `update_node` | Change a node. Omitted fields stay as they are. The `properties` you pass merge into the node's (an empty value removes a key); a `relationships` list you pass replaces the whole set. A new name renames its file and the `[[links]]` to it |
 | `rename_nebula` | Rename a nebula on every one of its members at once, so the name never differs between them |
-| `delete_node` | Delete a node and its file |
+| `delete_node` | Delete a node and its file, permanently. Other nodes lose their connectors to it, and their `[[links]]` to it become plain text |
 | `create_edge` | Connect two nodes |
 | `delete_edge` | Remove a connector |
 | `extract_section` | Move a heading's section out of a node into a node of its own, leaving a `[[wikilink]]` and a connector behind. `dry_run` previews it |

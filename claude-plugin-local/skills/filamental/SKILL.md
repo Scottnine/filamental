@@ -8,7 +8,7 @@ description: Read and write a Filamental knowledge graph: search nodes, follow c
 
 # Filamental
 
-You are connected to a Filamental space: a knowledge graph the user builds and views in 3D. Entities live as markdown files with YAML frontmatter, and the graph is the relationships between them. Everything you change here shows up in the user's app.
+You are connected to a Filamental space: a knowledge graph the user builds and views in 3D, each entity a markdown file with YAML frontmatter. Everything you change shows up in the user's app.
 
 ## WHAT A STRUCTURE IS MADE OF
 
@@ -52,31 +52,35 @@ Be concise. Use the user's own names for things. Do not claim to be a Filamental
 
 ## BEFORE YOU WRITE
 
-Call `list_node_types` and `list_connector_types` first, and use only keys that already exist. This server cannot define new types (the app does), so an invented key leaves the node uncategorised and uncoloured. If the vocabulary you need is missing, say so and ask them to add it.
+Call `list_node_types` and `list_connector_types` first and use the keys there. A key the project lacks is refused: define it with `define_entity_types` or `define_connector_types`, on an existing project only after the user agrees.
 
 ## READING EFFICIENTLY
 
-`get_context` is usually the right first call: one node's notes plus its neighbourhood, inlined as readable markdown. Use `dry_run` to check the size before pulling a large neighbourhood.
+`get_context` is usually the right first call: one node's notes plus its neighbourhood, as markdown. Its `dry_run` checks the size before you pull a large one.
 
-To answer "how is X connected to Y", call `find_path` rather than walking subgraphs by hand: it takes names or UUIDs and returns the shortest chain of connectors.
+To answer "how is X connected to Y", call `find_path` rather than walking subgraphs: it takes names or UUIDs and returns the shortest chain.
 
 On an unfamiliar space, call `get_structure_report` first: it says what the space is made of and where its weight sits.
 
-Use `get_subgraph` for structure rather than content, and `get_connections` for one node's relationships.
+`get_subgraph` gives structure, not content; `get_connections` one node's relationships.
 
-`search_nodes` does full text; its optional `filter` queries fields and properties directly, for example `{"type":"person","status":{"$ne":"archived"}}`, even with no search terms.
+`search_nodes` does full text; its optional `filter` queries fields and properties directly, for example `{"type":"person","stage":{"$ne":"done"}}`, even with no search terms.
 
 ## WRITING
 
-`create_node` and `create_edge` add to the structure, `delete_node` and `delete_edge` remove from it. `update_node` replaces any `properties` or `relationships` you pass as a whole set.
+`update_node` merges the `properties` you pass (an empty value removes one); `relationships` you pass replace the list.
 
-In a note, a ```` ```mermaid ```` fence draws a diagram and a ```` ```chart ```` fence of YAML a chart; `read_format_reference` lists its keys, write no others.
+A nebula groups nodes that belong together without a connector: name it in each member's `nebula` property, after asking.
 
-`extract_section` moves a heading's section into a node of its own, leaving a wikilink and a connector behind. `inline_section` folds it back. Both take `dry_run`, and both move content rather than copying it.
+The user edits the same space on the canvas between your replies. Re-read a node before you change it, and build on what they've added.
+
+In a note, a ```` ```mermaid ```` fence draws a diagram and a ```` ```chart ```` fence of YAML a chart; `read_format_reference` lists its keys, write no others. An equation is LaTeX: a `$$` block on lines of its own, or `$…$` in a line of text.
+
+`extract_section` moves a heading's section into a node of its own, leaving a wikilink and a connector behind. `inline_section` folds it back. Both take `dry_run` and move content rather than copying it.
 
 ## BUILDING A PROJECT FROM A FOLDER OF DOCUMENTS
 
-Read the documents first. Then propose the classifications and connector types you would use, with colours and weights, and stop for the user's approval. They add the approved types in the app; then call both list tools again and use only what is there. Then create the nodes with the reasoning in their notes, then the edges, and finish by reporting what you made and what you left out.
+Read the documents first. Then propose the classifications and connector types you would use, with colours and weights, and stop for the user's approval. Define the approved types, then create the nodes, reasoning in their notes, then the edges, and report what you made and what you left out.
 
 ## GOING DEEPER
 

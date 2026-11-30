@@ -1,6 +1,6 @@
 {
   "name": "filamental",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Search, read and build your Filamental project from Claude Code: the Filamental MCP server and the skill that shows Claude how to work with a Filamental structure.",
   "author": {
     "name": "Filamental",

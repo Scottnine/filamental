@@ -33,8 +33,18 @@ const MAX_LOAD_BEARING = 15
 const MAX_GROUPS      = 10
 const MAX_NAMES       = 20
 
-function labels(raw: unknown): Record<string, { label?: string }> {
-  return raw && typeof raw === 'object' ? raw as Record<string, { label?: string }> : {}
+type Labelled = { label?: string; subtypes?: Record<string, { label?: string }> }
+
+function labels(raw: unknown): Record<string, Labelled> {
+  return raw && typeof raw === 'object' ? raw as Record<string, Labelled> : {}
+}
+
+/** "Business / Supplier" for "business/supplier": each part by its label, else its key. */
+function categoryLabel(raw: unknown, key: string): string {
+  const [base, sub] = key.split('/')
+  const type = labels(raw)[base]
+  const baseLabel = type?.label ?? base
+  return sub ? `${baseLabel} / ${type?.subtypes?.[sub]?.label ?? sub}` : baseLabel
 }
 
 const byCountThenName = (a: [string, number], b: [string, number]) =>
@@ -59,7 +69,7 @@ export function buildStructureSection(input: StructureInput): string {
   const { nodes, edges } = input
   if (nodes.length === 0) return ''
 
-  const entityLabel    = (key: string) => labels(input.entity_types)[key]?.label ?? key
+  const entityLabel    = (key: string) => categoryLabel(input.entity_types, key)
   const connectorLabel = (key: string) => labels(input.connector_types)[key]?.label ?? key
   const nodeById = new Map(nodes.map(n => [n.id, n]))
 

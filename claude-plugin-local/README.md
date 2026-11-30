@@ -27,7 +27,7 @@ The tools are listed in the [server's README](https://github.com/Scottnine/filam
 
 ## What it runs, reads and writes
 
-The plugin runs one command, `npx -y filamental-mcp@0.2.19`. The first time it runs, npx
+The plugin runs one command, `npx -y filamental-mcp@0.2.21`. The first time it runs, npx
 downloads that exact version of the [`filamental-mcp`](https://www.npmjs.com/package/filamental-mcp)
 package and its dependencies from the public npm registry. Its source is in the
 [`mcp/`](https://github.com/Scottnine/filamental/tree/main/mcp) folder of this repository.
