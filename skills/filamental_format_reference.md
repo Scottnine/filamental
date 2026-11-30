@@ -23,7 +23,7 @@ display_name: |-                            # OPTIONAL, multiline display on can
   First line of display name
   Second line of display name
 type: entity_type_key                       # Must match a key in entity_types.json
-status: active                              # active | archived; use active for new nodes
+status: active                              # always active
 created: 2026-05-10T09:00:00.000Z          # ISO 8601 with Z timezone
 modified: 2026-05-10T09:00:00.000Z         # Same as created for new nodes
 modified_by: claude                         # Use 'claude' when generating
@@ -221,13 +221,17 @@ names like `type_1` or `node`: they lose meaning as the world grows.
   200 gives more space for complex clusters)
 - The `universal` connector type is always present as a general-purpose fallback
 - `style` can be `solid` or `dashed` (optional field; defaults to solid when absent)
-- `physics_attraction` (optional) controls how strongly this connector pulls nodes together
+- `physics_attraction` (optional) controls how close this connector holds its nodes: a whole
+  number from 1 (tightest) to 5 (loosest), 3 when absent
+- `directionality` is only the arrow the app offers by default when someone draws this
+  connector by hand: `unidirectional` an arrow, `none` a plain line. What is drawn is each
+  relationship's own `direction`, so the two can differ
 
 **`thickness` vs `physics_attraction`: do not conflate these.** `thickness` is a pure
 rendering property: it controls how bold the line looks and has no effect on the physics
 simulation whatsoever. `physics_attraction` is the property that actually changes how hard a
 connector type pulls its two nodes together in 2D, 3D, and Dark Energy layouts. A connector
-can be visually bold (`thickness: 2`) but physically weak (`physics_attraction: 0.1`), or the
+can be visually bold (`thickness: 2`) but physically loose (`physics_attraction: 5`), or the
 reverse, they're independent. If a project's graph looks correctly weighted at a glance but
 doesn't cluster the way the underlying facts would suggest once Dark Energy or 3D is turned
 on, check `physics_attraction` before assuming the type design is wrong; it's a very common
@@ -289,7 +293,7 @@ Stores the x/y/z canvas coordinates of each node, keyed by node UUID:
   likely the central anchor of the graph
 
 When writing new nodes, you do not need to write entries to `positions.json`: Filamental
-places new nodes automatically when the project is refreshed.
+places new nodes automatically, as soon as it sees them.
 
 ---
 
@@ -357,7 +361,8 @@ list of `{ key, label, field }`, where `field` is one of `text`, `number`, `yesn
 `choice`, `tags`, `link`, `email`, `phone`, `rating3`, `rating5`, `key`. It sits beside
 `entity_types.json` and `connector_types.json` as the project's third vocabulary. Read it
 and reuse its keys, because a property in the register is offered on every node and reads as
-a proper field; a key you invent shows up on that one node marked for removal.
+a proper field. A key the register lacks is added to it as `text` as soon as a note carries
+it; to give it another `field`, add it to the register yourself.
 
 `field` only says how the app reads and edits the string. It never changes the fact that the
 stored value is text. Ratings carry their scale (`quality: 4/5`), so they read on their own.
@@ -490,6 +495,41 @@ series:
   For anything more, put the numbers in a table.
 
 Every other fenced code block is left as code.
+
+---
+
+## Equations in a Page Body
+
+Equations are LaTeX between dollar signs, as Obsidian, GitHub and Pandoc write them.
+Filamental typesets them with KaTeX, on the page and in shared links, HTML downloads and
+PDF exports. The LaTeX in the file is the equation: nothing about it is stored anywhere else.
+
+An equation on a line of its own is a `$$` block, its dollar lines apart from the text
+around them:
+
+```markdown
+The roots of a quadratic:
+
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+```
+
+Inside a line of text, an equation goes between single dollar signs:
+
+```markdown
+A circle of radius $r$ has area $A = \pi r^2$.
+```
+
+- Write LaTeX maths as KaTeX reads it: `\frac`, `\sqrt`, `\sum`, `\int`, `^`, `_`,
+  `\begin{pmatrix}`, `\begin{cases}`, `\text{}` and the rest. `\href`, `\url` and
+  `\includegraphics` are off.
+- An opening `$` sits against the text after it and a closing `$` against the text before
+  it, and a digit never follows the closing one: "$5 and $10" stays a price. Write `\$`
+  for a dollar sign the text might otherwise read as an equation.
+- No blank line inside a `$$` block, and no backticks inside an equation.
+- In shared links, HTML downloads and PDF exports, LaTeX KaTeX can't draw goes out as
+  written rather than being dropped.
 
 ---
 
