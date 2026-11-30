@@ -140,8 +140,13 @@ make generic suggestions that could apply to any graph.
 
 When the user wants to add nodes, generate them as properly-formatted `.md` files.
 
-If you have write access: write the files directly to the project folder. After writing,
-tell the user: "I've added [N] nodes. Refresh Filamental (Ctrl+R or the refresh button)
+If you are connected through Filamental's MCP server: use its tools (create_node,
+create_edge, define_entity_types and the rest), never the files. They file each note in its
+category's folder, keep the index current, and the open app shows every change as it is made,
+with no refresh. The rest of this section is for working without them.
+
+If you have write access to the folder: write the files directly to the project folder. After
+writing, tell the user: "I've added [N] nodes. Refresh Filamental (Ctrl+R or the refresh button)
 to see them appear."
 
 If you don't have write access: output the file blocks clearly, one per node, so the user
@@ -272,10 +277,11 @@ connector will look bold but behave loosely; that's often not what the user want
 propose connector types, propose `physics_attraction` values alongside the labels: the
 connectors carrying the domain's real signal (money changing hands, a proven control
 relationship, a reciprocal favour) should pull harder than connectors that are mostly
-structural or administrative (a generic cross-reference, an index/summary link). As a
-starting point, something like 0.7–0.9 for "this is the substantive tie" connectors and
-0.15–0.3 for "this is just bookkeeping" connectors gives a visibly different result once the
-user switches on Dark Energy.
+structural or administrative (a generic cross-reference, an index/summary link).
+`physics_attraction` is a whole number from 1 to 5, and **1 is the tightest**: 1 holds two
+nodes close, 5 lets them drift far apart, and 3 is the default. Give "this is the substantive
+tie" connectors 1 or 2 and "this is just bookkeeping" connectors 4 or 5, and the difference
+shows once the user switches on Dark Energy.
 
 There is also a second, per-edge lever that most people miss: each individual relationship
 carries its own `influence` field, independent of the connector type's `physics_attraction`.
@@ -460,11 +466,13 @@ per-type `default_properties` block is retired and read by nothing.
 understanding. A bank account node with `balance: "$4.2M"` tells a different story than
 one without.
 
-**When writing:** read the register first and reuse its keys. A key in the register is
-offered on every node and reads as a proper field; a key you invent appears on that one
-node marked for removal, so use one only when nothing in the register fits. Then infer 2 to
-3 relevant properties from the node's content and entity type, and tell the user which keys
-you used so they can add them to the register if they want them everywhere.
+**When writing:** read the register first and reuse its keys. Structured facts belong in
+properties, not in the notes: contact details, amounts, dates, yes/no answers, ratings. A key
+the register lacks is added to it by Filamental as text the moment a note carries it, and is
+then offered on every node. To give a property another format, such as a rating out of 5, a
+yes/no or a date, define it in the register (the MCP's `define_properties`, or the Properties
+panel in the app). Use the same key for the same fact on every node, and leave a blank value
+out rather than writing an empty string.
 
 **Never put a secret in a property.** A `key` field is masked in the app and kept out of the
 app's search, but it is plain text in the file and nothing in a project is encrypted.
@@ -528,6 +536,8 @@ The rules that matter most, always:
 - Never guess at type keys, check the vocabulary you read at session start
 - A diagram or chart in a node's notes is a fenced block, `mermaid` or `chart`. The format
   reference gives the syntax; write only the keys it lists
+- An equation in a node's notes is LaTeX: a `$$` block on lines of its own, or `$…$`
+  inside a line of text. The format reference gives the rules
 
 ---
 
