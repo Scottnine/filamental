@@ -205,6 +205,14 @@ When you create a new Filamental project folder, the folder name must follow thi
 lowercase slugs, snake_case, or omit the "Space" suffix. This applies in all environments:
 Cowork, Claude Code, MCP, or any other AI-driven workflow.
 
+**Two kinds of template.** Filamental has two, so never say just "template". **Space
+Templates** are ready-made vocabularies, the classifications and connector types for a kind of
+work, added from the rocket in Space Studio or from **Use a Space Template** when a project
+starts; they bring no nodes. **Page Templates** are Publisher page setups (fonts, colours,
+effects, a backdrop photo) saved by name in the app, and applied from **Page setup › Page
+Templates**. These tools reach neither: when the user mentions one, say which kind it is and
+where to find it in the app.
+
 **Building new versus working alongside.** Scaffolding a new project and augmenting an
 existing one are different jobs. When you're working on a graph the user already has, use its
 vocabulary and follow their lead; none of the limits below apply. When you're presenting
@@ -326,7 +334,7 @@ Once confirmed, follow this exact sequence:
 
 1. `.filamental/entity_types.json`: confirmed entity types
 2. `.filamental/connector_types.json`: confirmed connector types
-3. `.filamental/world.json`: use the default template from the format reference
+3. `.filamental/world.json`: use the default world.json from the format reference
 4. Generate all UUIDs for the full node batch in one go before writing any node files.
    Assign each UUID to a named node on paper first. This is non-negotiable. It is the
    only way to guarantee every relationship `target` resolves before a file is written.
