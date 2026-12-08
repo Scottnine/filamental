@@ -297,9 +297,9 @@ places new nodes automatically, as soon as it sees them.
 
 ---
 
-## world.json: Default Template
+## world.json: The Default
 
-Use this template when creating a new world. The user can adjust physics settings in the
+Start from this when creating a new world. The user can adjust physics settings in the
 app once the world is open.
 
 ```json
