@@ -32,11 +32,11 @@ jobs:
           ssh-private-key: ${{ secrets.BITBUCKET_SSH_KEY }}
 
       - name: Trust Bitbucket host key
-        run: ssh-keyscan bitbucket.org >> ~/.ssh/known_hosts
+        run: ssh-keyscan ssh.bitbucket.org >> ~/.ssh/known_hosts
 
       - name: Clone from Bitbucket
         timeout-minutes: 10
-        run: git clone git@bitbucket.org:rappax/feather-lens.git .
+        run: git clone git@ssh.bitbucket.org:rappax/feather-lens.git .
 
       - name: Set up Node 22
         uses: actions/setup-node@v6
