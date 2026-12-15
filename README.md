@@ -31,7 +31,7 @@ Once installed, Filamental keeps itself up to date.
 | [`mcp/`](mcp) | The Filamental MCP server, [`filamental-mcp`](https://www.npmjs.com/package/filamental-mcp) on npm. It lets Claude and other AI apps search, read and build your Filamental project |
 | [`claude-plugin/`](claude-plugin) | Filamental as a Claude plugin: the skill that teaches Claude how to work with a Filamental structure, for use with the MCP server you connect from Filamental |
 | [`claude-plugin-local/`](claude-plugin-local) | The full Claude plugin, the MCP server and the skill in one install. In Claude Code: `/plugin marketplace add Scottnine/filamental`, then `/plugin install filamental@filamental` |
-| [`skills/`](skills) | The Filamental agent skill and file-format reference, for AI apps that read skills |
+| [`skills/`](skills) | The Filamental agent skill and file-format reference, for AI apps that read skills. Add the skill to Claude Code, Codex, Cursor and other agents with `npx skills add Scottnine/filamental` |
 
 ---
 
