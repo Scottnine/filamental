@@ -15,8 +15,12 @@ This skill works through Filamental's MCP server, whose tools include `get_conte
 
 If they aren't, set the connection up, telling the user what each step does before you run it:
 
-1. Filamental is a desktop app for Windows, macOS and Linux. Ask whether it's installed. If it isn't, give the user https://filamental.space/download (free, no account) and wait: never download or install it yourself. The user needs to open a project in it once.
-2. The server needs Node.js 22 or later. Check with `node --version`. If it is missing or older, point the user to https://nodejs.org and wait.
+1. Filamental is a desktop app for Windows, macOS and Linux. Ask whether it's installed. If it isn't, make installing it easy: give the user the download page as a link, https://filamental.space/download (free, no account, every platform), and offer the one-line install for their system, run only if they say yes:
+   - Windows: `winget install Filamental.Filamental`
+   - macOS: `brew install --cask scottnine/filamental/filamental`
+   - Linux: the `.deb` or AppImage from the download page.
+   Then wait until they have opened a project in it once.
+2. The server needs Node.js 22 or later. Check with `node --version`. If it is missing or older, offer to install it, run only if they say yes (Windows: `winget install OpenJS.NodeJS.LTS`; macOS: `brew install node`), or point them to https://nodejs.org.
 3. Add the server to the MCP settings of the app you're running in, for the user rather than one folder. It follows whichever project Filamental has open, so it takes no path.
    - Claude Code: `claude mcp add --transport stdio --scope user filamental -- npx -y filamental-mcp`
    - Codex: `codex mcp add filamental -- npx -y filamental-mcp`
