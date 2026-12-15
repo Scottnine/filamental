@@ -16,13 +16,13 @@ This skill works through Filamental's MCP server, whose tools include `get_conte
 If they aren't, set the connection up, telling the user what each step does before you run it:
 
 1. Filamental is a desktop app for Windows, macOS and Linux. Ask whether it's installed. If it isn't, give the user https://filamental.space/download (free, no account) and wait: never download or install it yourself. The user needs to open a project in it once.
-2. The server needs Node.js 22 or later. Check with `node --version`.
+2. The server needs Node.js 22 or later. Check with `node --version`. If it is missing or older, point the user to https://nodejs.org and wait.
 3. Add the server to the MCP settings of the app you're running in, for the user rather than one folder. It follows whichever project Filamental has open, so it takes no path.
    - Claude Code: `claude mcp add --transport stdio --scope user filamental -- npx -y filamental-mcp`
    - Codex: `codex mcp add filamental -- npx -y filamental-mcp`
-   - Any other app: add this entry to its MCP settings file and keep every entry already there. Most apps (Claude Desktop, Cursor, Gemini CLI, LM Studio, Windsurf) read `mcpServers`: `"filamental": { "command": "npx", "args": ["-y", "filamental-mcp"] }`. VS Code reads `servers` and needs `"type": "stdio"` in the entry. Zed reads `context_servers`.
-   - On Windows, an app that can't start `npx` directly needs `"command": "cmd"` with `"args": ["/c", "npx", "-y", "filamental-mcp"]`.
-4. Ask the user to restart the app so it loads the server, then call `get_project_info` to confirm it reaches their open project.
+   - Any other app: add this entry to its MCP settings file and keep every entry already there. Most apps read `mcpServers` (Cursor: `~/.cursor/mcp.json`; Gemini CLI: `~/.gemini/settings.json`; Claude Desktop: `claude_desktop_config.json`, though Filamental connects Claude Desktop itself from Settings › AI; LM Studio and Windsurf too): `"filamental": { "command": "npx", "args": ["-y", "filamental-mcp"] }`. VS Code reads `servers` in its user `mcp.json` and needs `"type": "stdio"` in the entry. Zed reads `context_servers` in its `settings.json`. If the file has entries already, add to them; if it does not parse, stop and show the user rather than rewriting it.
+   - On Windows, if the server does not start after the restart, the app can't start `npx` directly and needs `"command": "cmd"` with `"args": ["/c", "npx", "-y", "filamental-mcp"]`.
+4. Ask the user to restart the app so it loads the server, then call `get_project_info` to confirm it reaches their open project. If it reports no project, ask the user to open one in Filamental, then try again.
 
 Full instructions for each app: https://filamental.space/help/connect-an-ai-app
 
