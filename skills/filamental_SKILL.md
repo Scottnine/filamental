@@ -209,8 +209,8 @@ Cowork, Claude Code, MCP, or any other AI-driven workflow.
 Templates** are ready-made vocabularies, the classifications and connector types for a kind of
 work, added from the rocket in Space Studio or from **Use a Space Template** when a project
 starts; they bring no nodes. **Page Templates** are Publisher page setups (fonts, colours,
-effects, a backdrop photo) saved by name in the app, and applied from **Page setup › Page
-Templates**. These tools reach neither: when the user mentions one, say which kind it is and
+effects, a backdrop photo) saved by name in the app, and applied from **Page setup › Saved
+templates**. These tools reach neither: when the user mentions one, say which kind it is and
 where to find it in the app.
 
 **Building new versus working alongside.** Scaffolding a new project and augmenting an
