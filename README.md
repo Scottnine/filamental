@@ -1,8 +1,8 @@
 # Filamental
 
-Spatial documents and planning, for Windows, macOS and Linux. Filamental takes a folder of
-markdown files and shows how they connect, as a structure you can explore in 2D and 3D. Your files
-stay on your own computer.
+Spatial mind mapping, documents and publishing in 3D, for Windows, macOS and Linux. Filamental
+takes a folder of markdown files and shows how they connect, as a structure you can explore in 2D
+and 3D. Your files stay on your own computer. First released in April 2026.
 
 **[filamental.space](https://filamental.space)**
 
