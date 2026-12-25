@@ -1,5 +1,7 @@
 # filamental-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-scottnine-filamental-99f6e15d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-scottnine-filamental-99f6e15d)
+
 The [Model Context Protocol](https://modelcontextprotocol.io/) server for
 [Filamental](https://filamental.space). It lets Claude and other AI apps search, read and build the
 knowledge graph in your Filamental project: the same markdown files the app shows you, so every
