@@ -1,0 +1,78 @@
+name: Mac runner retry
+
+# GitHub cancels a job that waits 15 minutes for a macOS machine and gets none
+# ("The job was not acquired by Runner of type hosted"). That window cannot be
+# changed from a workflow, and a second try is not certain to do better
+# (actions/runner-images#15291). So this waits on a Linux machine and puts the
+# run back in the queue until it is given a Mac.
+#
+# Only a run whose jobs never started is retried. One that got a machine and
+# failed is left as it is, and so is one somebody cancelled.
+#
+# This run fails only when it gives up, so that failure is the one to act on.
+on:
+  workflow_run:
+    workflows: ["Mac Release", "Apple agreement check"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'The run to keep retrying'
+        required: true
+
+permissions:
+  actions: write
+
+# One at a time for each run, however many times it completes.
+concurrency:
+  group: mac-runner-retry-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Retry until a Mac picks it up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          set -uo pipefail
+
+          # How an attempt ended: success, no-machine, or other.
+          verdict() {
+            local conclusion started
+            conclusion=$(gh api "$RUN/attempts/$1" --jq .conclusion) || return 1
+            [ "$conclusion" = success ] && { echo success; return; }
+            [ "$conclusion" = failure ] || { echo other; return; }
+            started=$(gh api "$RUN/attempts/$1/jobs" \
+              --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | select((.runner_id // 0) != 0)] | length') || return 1
+            [ "$started" = 0 ] && echo no-machine || echo other
+          }
+
+          DEADLINE=$((SECONDS + 330 * 60))
+          while [ $SECONDS -lt $DEADLINE ]; do
+            # A failed request is asked again on the next pass.
+            read -r STATUS ATTEMPT < <(gh api "$RUN" --jq '"\(.status) \(.run_attempt)"') || true
+            if [ "${STATUS:-}" != completed ]; then sleep 60; continue; fi
+
+            RESULT=$(verdict "$ATTEMPT") || { sleep 60; continue; }
+            case "$RESULT" in
+              success)
+                echo "Attempt $ATTEMPT succeeded."
+                exit 0 ;;
+              other)
+                echo "::notice::Attempt $ATTEMPT did not fail for want of a Mac, so it is left as it is."
+                exit 0 ;;
+            esac
+
+            # GitHub allows a run 50 attempts.
+            if [ "$ATTEMPT" -ge 45 ]; then break; fi
+            echo "Attempt $ATTEMPT was given no Mac. Back in the queue."
+            gh api -X POST "$RUN/rerun-failed-jobs" >/dev/null || true
+            sleep 60
+          done
+          echo "::error::Still no Mac machine after hours of trying. Run this workflow again with the same run id to carry on."
+          exit 1
