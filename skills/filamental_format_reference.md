@@ -22,7 +22,7 @@ name: Full human-readable name              # Node identity; also basis for file
 display_name: |-                            # OPTIONAL, multiline display on canvas
   First line of display name
   Second line of display name
-type: entity_type_key                       # Must match a key in entity_types.json
+type: entity_type_key                       # Must match a key in entity_types.json; a sub-type is type_key/subtype_key
 status: active                              # always active
 created: 2026-05-10T09:00:00.000Z          # ISO 8601 with Z timezone
 modified: 2026-05-10T09:00:00.000Z         # Same as created for new nodes
@@ -114,29 +114,25 @@ in Filamental.
 
 ## Filename Convention
 
-Filenames derive from the node's `display_name` (if present) or `name` (if no display_name).
+A filename derives from the node's `name`, never its `display_name`.
 
 **Derivation rules:**
-- Spaces → underscores `_`
-- Newlines in `display_name` → `-n`
-- Most punctuation (hyphens, dots) → preserved or replaced with underscores
-- Special characters that are invalid in filenames (`/`, `\`, `:`, `$`, `%`, `#`, `"`, `?`) → underscores
-- Multiple consecutive underscores are acceptable
+- Letters, digits, hyphens and underscores stay as they are
+- Every other character becomes an underscore: spaces, dots, slashes, brackets, `$`, `&` and the rest
+- Underscores at the start and end are trimmed, and several in a row are fine
+- If the name is taken in that folder, add `_1`, `_2` and so on
 
-**Examples from real worlds:**
+**Examples:**
 
-| name / display_name | filename |
+| name | filename |
 |---|---|
-| `Mendoza Haulage\n34 tanker fleet` (display_name with newline) | `Mendoza_Haulage-n34_tanker_fleet.md` |
-| `Minister of Infrastructure - V. Harkov` (no display_name) | `Minister_of_Infrastructure-nV__Harkov.md` |
-| `Bank Account Nicosia $4.2M` | `Bank_Account-nNicosia____4_2M.md` |
-| `Dept of Energy Philippines` | `Dept_of_Energy-nPhilippines.md` |
-| `Petroval SEA Fuel Logistics HQ` | `Petroval_SEA-nFuel_Logistics_HQ.md` |
+| `Dept of Energy Philippines` | `Dept_of_Energy_Philippines.md` |
+| `Minister of Infrastructure - V. Harkov` | `Minister_of_Infrastructure_-_V__Harkov.md` |
+| `Bank Account Nicosia $4.2M` | `Bank_Account_Nicosia__4_2M.md` |
+| `American Bitcoin (ABTC)` | `American_Bitcoin__ABTC.md` |
 
-**When in doubt**, use a simple safe derivation: replace all spaces with underscores, avoid
-special characters, keep it readable. Filamental resolves nodes by `id`, not by filename,
-so a slightly imperfect filename still works. The important thing is uniqueness and no
-invalid filesystem characters.
+Filamental resolves nodes by `id`, not by filename, so a slightly imperfect filename still
+works. The important thing is uniqueness and no invalid filesystem characters.
 
 ---
 
@@ -187,7 +183,12 @@ Build a key↔label map at the start of every session and resolve in both direct
 **Key points:**
 - `type_key` is the value used in node frontmatter `type:` fields, always a lowercase key,
   never the label string
-- `icon` is one of: `sphere`, `cube`, `cylinder`
+- `icon` is one of: `sphere`, `cube`, `cylinder`, `cone`, `tetrahedron`, `octahedron`, `torus`,
+  `dodecahedron`
+- `subtypes` holds the sub-types, keyed the same way: `{ "employee": { "label": "Employees",
+  "colour": "#hexcolor" } }`. A node of one carries both keys, `type: person/employee`
+- Each type is a folder on disk, named after its label, and a sub-type is a folder inside it:
+  `People/Employees/`. Moving a note's file to another folder changes its type
 - `default_properties` is **retired**. It is still written, always `{}`, and read by
   nothing. Properties are project-wide now, in `.filamental/properties.json`
 - The `unclassified` type is always present as a fallback; use it only when nothing else fits
@@ -217,8 +218,8 @@ names like `type_1` or `node`: they lose meaning as the world grows.
 **Key points:**
 - `connector_key` is the value used in relationship `type:` fields, always a key, never
   the label string
-- `rest_length` controls the default visual spacing between connected nodes (150 is standard;
-  200 gives more space for complex clusters)
+- `rest_length` is still written, and no longer sets the spacing: `physics_attraction` does.
+  Leave it at 150
 - The `universal` connector type is always present as a general-purpose fallback
 - `style` can be `solid` or `dashed` (optional field; defaults to solid when absent)
 - `physics_attraction` (optional) controls how close this connector holds its nodes: a whole
@@ -307,7 +308,7 @@ app once the world is open.
   "appearance": {
     "connectorLabelWidth": 160,
     "degreeScaling": true,
-    "gridFloor": false,
+    "gridFloor": true,
     "nodeFontFamily": "",
     "nodeMaxWidth": 432,
     "rightPanelSections": [
@@ -541,12 +542,12 @@ invalid type keys will cause silent failures in Filamental.
 - [ ] Every `id` is a unique, properly formed UUID v4
 - [ ] No two nodes in the batch share the same `id`
 - [ ] No node reuses an `id` from an existing node in the world folder
-- [ ] Every node `type` exactly matches a key in this world's `entity_types.json`
+- [ ] Every node `type` exactly matches a key in this world's `entity_types.json` (or `type/subtype`, both keys)
 - [ ] Every relationship `type` exactly matches a key in this world's `connector_types.json`
 - [ ] Every relationship `target` UUID resolves to either an existing node or a node in this batch
 - [ ] `has_notes` is `true` if the markdown body is non-empty; `false` if blank
 - [ ] `created` and `modified` are valid ISO 8601 timestamps with timezone
-- [ ] Filenames are derived from `name` or `display_name` and contain no invalid filesystem characters
+- [ ] Filenames are derived from `name` and contain no invalid filesystem characters
 - [ ] No filename duplicates within the batch or with existing files in the world folder
 
 ---
@@ -640,7 +641,7 @@ This is a save-timing collision, not permanent data loss. Handle it as follows:
 
 **Attachments cannot be added programmatically.** The `attachments: []` field is not
 something to populate by hand, and there is no tool call, API, or file-placement trick that
-creates a real attachment. It is drag-and-drop only, inside the app. Do not satisfy an
+creates a real attachment. The user adds one in the app, in the node's Attachments section. Do not satisfy an
 "attach a file" request by copying a file into `.filamental/assets/<node-id>/` and reporting
 the node as having an attachment. That folder is where the app stores things like
 `cover_image` once *it* has written them, but a file placed there manually is never picked
@@ -649,8 +650,8 @@ get a file "into" a node and there's a live MCP connection to the project (`mcp_
 tools resolving successfully), that MCP has no attachment parameter either, check with
 `get_node` before claiming success, don't assume a write worked. The correct approach: create
 the file, leave it somewhere visible in the project folder (not inside `.filamental/`), point
-to it by name in the node's notes, and tell the user it needs manual drag-and-drop. There is
-no scripted alternative. Note that dragging a file into the app this way creates a distinct
+to it by name in the node's notes, and tell the user to attach it in the app. There is
+no scripted alternative. Note that a file left in the project folder becomes a distinct
 file-backed node (type defaults to `unclassified`, properties carry `_asset_rel_path` and
 `_asset_ext`, and the node has no markdown file of its own), not a markdown node with an
 attachment, if the user wants a document to be independently clickable-to-open from the
