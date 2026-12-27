@@ -55,7 +55,9 @@ Read in this order:
    their working method, in which case clusters may carry intent; others use Dark Energy
    constantly, which continuously reorients everything, making positions transient. You
    cannot tell which type of user you are dealing with from the file alone.
-5. All `.md` files in the folder root (skip subdirectories unless the user asks)
+5. All `.md` files in the project folder and its sub-folders. Each classification is a folder of
+   notes, and a sub-type is a folder inside it. A sub-folder with a `.filamental/` of its own is a
+   separate project, so leave it out unless the user asks.
 
 **A note on agent files**
 
@@ -89,11 +91,11 @@ understood it and are ready to work.
 
 If the user hasn't shared content yet, ask:
 
-> "Please paste your project snapshot. Click the broadcast icon in Filamental's bottom
-> toolbar and it copies everything to your clipboard. Or share your project folder if
-> you're in an environment that supports file access."
+> "Please share your project with me. Click Export for AI in Filamental's bottom toolbar,
+> then attach the file it saves, or click Copy to clipboard and paste it here. Or share your
+> project folder if you're in an environment that supports file access."
 
-Once they paste, parse it the same way. The broadcast export includes entity types,
+Once they do, parse it the same way. The export includes entity types,
 connector types, and all nodes in a single block.
 
 ### Starting a new project from scratch
@@ -145,9 +147,11 @@ create_edge, define_entity_types and the rest), never the files. They file each 
 category's folder, keep the index current, and the open app shows every change as it is made,
 with no refresh. The rest of this section is for working without them.
 
-If you have write access to the folder: write the files directly to the project folder. After
-writing, tell the user: "I've added [N] nodes. Refresh Filamental (Ctrl+R or the refresh button)
-to see them appear."
+If you have write access to the folder: write each note into its classification's folder, which is
+named after the label (`People/`), with a sub-type's notes in a folder inside it
+(`People/Employees/`). A new note left in the top folder is filed by its `type` when Filamental
+reads it. A note in a classification's folder takes that folder's classification. If the project
+is open in Filamental, the nodes appear by themselves.
 
 If you don't have write access: output the file blocks clearly, one per node, so the user
 can save them manually.
@@ -424,7 +428,8 @@ material and easier for the user to navigate.
 
 ## 2D, 3D, and Layout Modes
 
-Filamental offers two view dimensions and two layout modes. They serve distinct purposes:
+Filamental draws a project in 2D, in 3D or as a Globe, and has three layouts: Dark Energy, Layers
+and Group. They serve distinct purposes:
 
 **3D** is for *displaying* work, the graph arranges itself into organic three-dimensional
 space. You see the overall shape, the density of connections, and the relative centrality
@@ -437,7 +442,10 @@ nodes are easier to click and annotate, and the structure is easier to navigate
 methodically. When the user is working through a complex section, editing notes, or tracing
 a specific path, 2D is the right surface.
 
-**Dark Energy** (available in both dimensions) applies a physics repulsion that pushes nodes
+**The Globe** wraps the same structure round a sphere. It's for looking and showing rather than
+building.
+
+**Dark Energy** (available in 2D and 3D) applies a physics repulsion that pushes nodes
 apart along their connection chains, forming filaments and clusters. The result is organic
 and reveals the natural groupings in the data. Best for understanding overall topology and
 for presentations where the shape itself communicates something.
@@ -453,6 +461,9 @@ its connections tell you how categories relate. Good type design makes Layers im
 interpretable, four to six distinct types that map to meaningful categories in the domain
 will produce a view that tells a story. Types that are too generic or too numerous collapse
 into noise.
+
+**Group** gathers each classification into a cloud of its own, so the user sees how much of each
+kind there is and how the kinds connect.
 
 When advising on new project structures, think about what the Layers view will look like
 with the proposed types. If all nodes end up in the same band, the layout provides no
