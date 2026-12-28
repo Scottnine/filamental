@@ -25,6 +25,12 @@ jobs:
     permissions:
       contents: write
 
+    # This file and its logs are public. Both of these are secrets so that GitHub writes *** in the log wherever they
+    # turn up: where the private code lives, and a word in our hosting account's address.
+    env:
+      PRIVATE_REPO: ${{ secrets.PRIVATE_REPO }}
+      PRIVATE_WORD: ${{ secrets.PRIVATE_WORD }}
+
     steps:
       - name: Set up SSH agent for Bitbucket
         uses: webfactory/ssh-agent@v0.10.0
