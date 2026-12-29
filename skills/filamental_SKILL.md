@@ -105,8 +105,10 @@ If the user has no existing folder and wants to build one, skip the reading step
 > "Tell me what this project is about and who will use it. I'll help you define the node
 > types, relationship types, and an initial structure to get started."
 
-Scaffold the config files and a first batch of nodes once you have enough to work with.
-See the **Scaffolding** section below.
+Over MCP, `create_project` makes the project once you've agreed a name: it goes in the user's
+Filamental folder, inside Documents, and opens in Filamental, and every tool works on it from
+then on. Without MCP, scaffold the config files yourself. Either way, add a first batch of nodes
+once you have enough to work with. See the **Scaffolding** section below.
 
 ---
 
@@ -193,6 +195,34 @@ structure, then explain how the nodes and connections support it.
 If the user wants this saved as a document, write it as a `.md` file in the project folder,
 or use the docx skill if they want a Word document.
 
+### Preparing a Page
+
+Every node's note is also a page in the Publisher, where the user reads it, presents it and
+shares it. Connected over MCP, you can prepare one in full:
+
+1. **Write the words first**, with `update_node`. The markdown is the only copy of the text.
+   Headings, short paragraphs, a table where things are compared, a `---` between sections.
+   Diagrams, charts and equations are written in the note too.
+2. **Add pictures** the user has given you with `add_picture`. It copies a file on their
+   computer into the page and returns the line to put in the note. It never downloads one.
+   `as: "cover"` makes it the cover instead.
+3. **Call `read_page`** to see the page as numbered blocks, then **`format_page`** to set how
+   they look: a soft panel behind blocks that belong together, columns, a link on a line of its
+   own as a card, table cells, dividers, alignment, picture width and caption. If you change
+   the words afterwards, read the page again: the numbers will have moved.
+4. **Tell the user it's ready** and which node it is. Sharing, publishing and exporting are
+   always their own step, in the app.
+
+Go lightly. One or two panels, one style of divider, and columns only where two things sit side
+by side do more than decorating every block.
+
+Fonts, text size, page width and colours belong to the whole project, not to one page. Look at
+`project_style` in `read_page` before suggesting a change, agree it with the user, then use
+`set_project_style`.
+
+Without MCP, write the notes and leave the look to the user. Don't write the look files by hand:
+each entry is tied to its block by a key the app works out from the text.
+
 ### Scaffolding a New Project
 
 This is where you add the most value. Deciding *how* to categorise a subject, what the
@@ -214,7 +244,8 @@ Templates** are ready-made vocabularies, the classifications and connector types
 work, added from the rocket in Space Studio or from **Use a Space Template** when a project
 starts; they bring no nodes. **Page Templates** are Publisher page setups (fonts, colours,
 effects, a backdrop photo) saved by name in the app, and applied from **Page setup › Saved
-templates**. These tools reach neither: when the user mentions one, say which kind it is and
+templates**. The tools add neither, though over MCP you can set a page's look directly
+(see Preparing a Page): when the user mentions one, say which kind it is and
 where to find it in the app.
 
 **Building new versus working alongside.** Scaffolding a new project and augmenting an
