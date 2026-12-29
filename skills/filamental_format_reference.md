@@ -643,9 +643,8 @@ This is a save-timing collision, not permanent data loss. Handle it as follows:
 something to populate by hand, and there is no tool call, API, or file-placement trick that
 creates a real attachment. The user adds one in the app, in the node's Attachments section. Do not satisfy an
 "attach a file" request by copying a file into `.filamental/assets/<node-id>/` and reporting
-the node as having an attachment. That folder is where the app stores things like
-`cover_image` once *it* has written them, but a file placed there manually is never picked
-up or referenced by the node, and `attachments` will still read back as `[]`. If asked to
+the node as having an attachment. That folder holds a page's cover and the pictures in its text, but a file placed there by hand
+is not referenced by the node, and `attachments` will still read back as `[]`. If asked to
 get a file "into" a node and there's a live MCP connection to the project (`mcp__filamental__*`
 tools resolving successfully), that MCP has no attachment parameter either, check with
 `get_node` before claiming success, don't assume a write worked. The correct approach: create
@@ -657,3 +656,16 @@ file-backed node (type defaults to `unclassified`, properties carry `_asset_rel_
 attachment, if the user wants a document to be independently clickable-to-open from the
 graph rather than attached to an existing node, that file-node behaviour is probably what
 they actually want; confirm which before building either one.
+
+**Pictures and covers can be added, over MCP.** `add_picture` copies a picture on the user's
+computer into `.filamental/assets/<node-id>/`. For the text of a page it returns the markdown
+line to put in the note; with `as: "cover"` it sets `cover_image` and `cover_position_y`
+(0 the top of the picture, 100 the bottom) in the front matter itself. Keep both fields when you
+rewrite a node file by hand.
+
+**How a page looks is not in its note.** Panels, columns, cards and table colours are in
+`.filamental/layouts/<node-id>.json`, and the project's fonts and page colours are under
+`doc_style` in `.filamental/world.json`. Use `read_page`, `format_page` and `set_project_style`
+for these. Never write a layouts file by hand: each entry is matched to its block by a key worked
+out from the text, and one that doesn't match does nothing. Never put styling, HTML or colour
+codes in the note to get the same effect.
