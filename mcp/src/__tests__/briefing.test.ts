@@ -76,9 +76,10 @@ describe('server instructions', () => {
       const instructions = (server as any)._instructions as string
       // The full documents are ~52K combined and are served on demand instead.
       // If this ever grows past a few thousand characters, the tiering has been
-      // lost and every connecting session pays for it.
+      // lost and every connecting session pays for it. Raised from 6000 on
+      // 2026-12-15 for the one-line offer to keep a conversation as a space.
       assert.ok(
-        instructions.length < 6000,
+        instructions.length < 6500,
         `briefing is ${instructions.length} chars; serve depth via read_skill_guide instead`,
       )
     } finally {

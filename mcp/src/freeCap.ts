@@ -5,7 +5,6 @@
 // server writes node files itself, so it has to apply the same rule or a
 // connected AI could build past it (the rule since 2026-10-19: the only times going over
 // the cap is fine are opening a project and adding bridges). It mirrors the app:
-//   • a Setapp install is always paid;
 //   • the Help Playground is never capped;
 //   • an active licence, or the 15-day trial, lifts the cap;
 //   • otherwise 20 nodes per project, bridges not counted.
@@ -37,7 +36,6 @@ export function freeCapReached(
   configDir: string = appConfigDir(),
   nowSecs: number = Math.floor(Date.now() / 1000),
 ): boolean {
-  if (/-setapp[\\/]?$/i.test(configDir)) return false
   if (samePath(vaultPath, join(configDir, 'help-world'))) return false
 
   let licence: { status?: string; installed_at?: number | null }

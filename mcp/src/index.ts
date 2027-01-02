@@ -3,12 +3,13 @@
 // Entry point: resolve vault path (from --vault arg or active-vault file),
 // open DB, connect transport. Re-connects automatically when vault changes.
 
-import { existsSync, readFileSync, watchFile } from 'fs'
-import { join, resolve } from 'path'
+import { existsSync, watchFile } from 'fs'
+import { basename, join, resolve } from 'path'
 import Database from 'better-sqlite3'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createServer } from './server.js'
 import { appConfigDir } from './paths.js'
+import { readActiveProject, requestProject } from './newProject.js'
 
 // ── CLI argument parser ───────────────────────────────────────────────────────
 
@@ -21,15 +22,6 @@ function parseArgs(argv: string[]): Record<string, string> {
     }
   }
   return result
-}
-
-// ── Read the active vault path written by Filamental on every vault open ──────
-
-function readActiveVault(): string | null {
-  const filePath = join(appConfigDir(), 'active-vault')
-  if (!existsSync(filePath)) return null
-  const content = readFileSync(filePath, 'utf-8').trim()
-  return content.length > 0 ? content : null
 }
 
 // ── Vault hash (FNV-1a 32-bit — mirrors Rust vault_hash fn) ──────────────────
@@ -121,8 +113,8 @@ async function main(): Promise<void> {
   const explicitDb    = args['db']    ? resolve(args['db'])    : undefined
 
   // Resolve the initial vault path: explicit arg → active-vault file.
-  // Null when the last project Filamental opened has since been moved or deleted:
-  // the server still starts, and the watcher below picks up the next project opened.
+  // Null when Filamental has never opened one, or the last has since been moved or deleted:
+  // the server still starts, and create_project or the watcher below brings the next.
   let initialVaultPath: string | null = null
   let missingVaultPath: string | null = null
 
@@ -133,16 +125,10 @@ async function main(): Promise<void> {
     }
     initialVaultPath = explicitVault
   } else {
-    const active = readActiveVault()
+    const active = readActiveProject()
     if (!active) {
-      console.error('Error: no project path supplied and no active-vault file found.')
-      console.error('')
-      console.error('Either:')
-      console.error('  1. Open a project in Filamental (it writes the active-vault file automatically), or')
-      console.error('  2. Pass --project <path> explicitly.')
-      process.exit(1)
-    }
-    if (existsSync(active)) {
+      console.error('[filamental-mcp] no project has been opened in Filamental yet (waiting for one)')
+    } else if (existsSync(active)) {
       initialVaultPath = active
     } else {
       missingVaultPath = active
@@ -163,9 +149,17 @@ async function main(): Promise<void> {
   const current = (): ActiveState => {
     if (activeState) return activeState
     throw new Error(
-      `The last project Filamental opened no longer exists (${missingVaultPath}). ` +
-      `Open a project in Filamental, then try again.`,
+      (missingVaultPath ? `The last project Filamental opened no longer exists (${missingVaultPath}). ` : 'No project is open in Filamental yet. ') +
+      `Open a project in Filamental, or make one with create_project, then try again.`,
     )
+  }
+
+  const switchTo = (path: string): void => {
+    const next = openVault(path)
+    activeState?.db.close()
+    activeState = next
+    // Notify via stderr so Claude Desktop can surface the switch if desired
+    console.error(`[filamental-mcp] project switched → ${path}`)
   }
 
   // Watch the active-vault file for changes (user switched worlds in Filamental).
@@ -173,20 +167,31 @@ async function main(): Promise<void> {
   if (!explicitVault) {
     const activeVaultFile = join(appConfigDir(), 'active-vault')
     watchFile(activeVaultFile, { interval: 2000 }, () => {
-      const newPath = readActiveVault()
+      const newPath = readActiveProject()
       if (!newPath || newPath === activeState?.vaultPath) return
       if (!existsSync(newPath)) return
 
       try {
-        const next = openVault(newPath)
-        activeState?.db.close()
-        activeState = next
-        // Notify via stderr so Claude Desktop can surface the switch if desired
-        console.error(`[filamental-mcp] project switched → ${newPath}`)
+        switchTo(newPath)
       } catch {
         // Keep the old connection alive if the new vault's DB isn't ready yet
       }
     })
+  }
+
+  const createProject = async (name: string): Promise<unknown> => {
+    if (explicitVault) {
+      throw new Error('This connection is set to one project (--project), so it can\'t move to a new one. Ask the user to make it in Filamental, or to take --project out of the connection.')
+    }
+    const path = await requestProject(name)
+    // The app writes the index a moment after it says the project is open.
+    for (let tries = 0; activeState?.vaultPath !== path; tries++) {
+      try { switchTo(path) } catch (err) {
+        if (tries === 40) throw err
+        await new Promise((done) => setTimeout(done, 250))
+      }
+    }
+    return { name: basename(path), path }
   }
 
   // Create the MCP server — it reads activeState on each tool call via the getter
@@ -194,6 +199,7 @@ async function main(): Promise<void> {
     () => current().db,
     () => current().vaultPath,
     () => activeState?.schemaHint ?? null,
+    createProject,
   )
 
   const transport = new StdioServerTransport()

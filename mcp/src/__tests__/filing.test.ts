@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
 
 import {
-  parseMarkdownFile, toolCreateNode, toolDefineConnectorTypes, toolDefineEntityTypes, toolDefineProperties,
+  parseMarkdownFile, toolCreateEdge, toolCreateNode, toolDefineConnectorTypes, toolDefineEntityTypes, toolDefineProperties,
   toolDeleteNode, toolGetConnections, toolGetNode, toolGetVaultInfo, toolUpdateNode,
 } from '../server.js'
 import { categoryDir, classificationKey, folderName } from '../filing.js'
@@ -122,6 +122,60 @@ describe('update_node moves and renames as the app does', () => {
       const { id, file_path } = p.create({ name: 'Ada', entity_type: 'person' })
       assert.throws(() => toolUpdateNode(p.db, p.dir, { id, entity_type: 'planet' }), /Unknown category/)
       assert.equal(parseMarkdownFile(file_path).node.entity_type, 'person')
+    } finally { p.done() }
+  })
+})
+
+describe('the reading order set in the Publisher survives', () => {
+  /** A page whose two links the user has put in order, the second one first. */
+  function ordered() {
+    const p = project()
+    const one = p.create({ name: 'One', entity_type: 'project' }).id
+    const two = p.create({ name: 'Two', entity_type: 'project' }).id
+    const { id, file_path } = p.create({
+      name: 'Hub', entity_type: 'person', notes: 'Text.',
+      relationships: [{ target: one, rel_type: 'works_on' }, { target: two, rel_type: 'works_on' }],
+    })
+    const text = readFileSync(file_path, 'utf-8')
+    let n = 2
+    writeFileSync(file_path, text.replace(/^( +)type: works_on$/gm, (line, pad) => `${line}\n${pad}order: ${n--}`), 'utf-8')
+    const orders = () => ({
+      note: Object.fromEntries(parseMarkdownFile(file_path).node.relationships.map(r => [r.target, r.order ?? null])),
+      index: Object.fromEntries((p.db.prepare('SELECT target_id, edge_order FROM relationships WHERE source_id = ?').all(id) as
+        { target_id: string; edge_order: number | null }[]).map(r => [r.target_id, r.edge_order])),
+    })
+    return { ...p, id, one, two, file_path, orders }
+  }
+
+  test('through an edit to the notes, in the note and in the index', () => {
+    const p = ordered()
+    try {
+      toolUpdateNode(p.db, p.dir, { id: p.id, notes: 'New text.' })
+      const want = { [p.one]: 2, [p.two]: 1 }
+      assert.deepEqual(p.orders(), { note: want, index: want })
+      assert.match(readFileSync(p.file_path, 'utf-8'), /^ +order: 1$/m)
+    } finally { p.done() }
+  })
+
+  test('through a new connection, which has no place of its own yet', () => {
+    const p = ordered()
+    try {
+      const three = p.create({ name: 'Three', entity_type: 'project' }).id
+      toolCreateEdge(p.db, p.dir, { source_id: p.id, target_id: three, rel_type: 'works_on' })
+      const want = { [p.one]: 2, [p.two]: 1, [three]: null }
+      assert.deepEqual(p.orders(), { note: want, index: want })
+    } finally { p.done() }
+  })
+
+  test('for the links that stay when an update gives the whole list', () => {
+    const p = ordered()
+    try {
+      const three = p.create({ name: 'Three', entity_type: 'project' }).id
+      toolUpdateNode(p.db, p.dir, {
+        id: p.id, relationships: [{ target: three, rel_type: 'works_on' }, { target: p.one, rel_type: 'works_on', label: 'leads' }],
+      })
+      const want = { [three]: null, [p.one]: 2 }
+      assert.deepEqual(p.orders(), { note: want, index: want })
     } finally { p.done() }
   })
 })

@@ -8,8 +8,8 @@ change appears in the app as it happens.
 The server runs on your computer, works whether Filamental is open or closed, and makes no network
 requests of its own.
 
-**Requires** the Filamental desktop app, with the project opened in it at least once, and
-Node.js 22 or later.
+**Requires** the Filamental desktop app and Node.js 22 or later. A project you already have needs
+opening in Filamental once; a new one can be made from here.
 
 ---
 
@@ -64,6 +64,7 @@ when you open another, with no restart. To pin it to one project instead, add
 
 | Tool | What it does |
 |---|---|
+| `create_project` | Make a new, empty project in the Filamental folder inside your Documents and open it in Filamental, starting the app if it's closed. Needs Filamental 0.5.28 or later |
 | `define_entity_types` | Add classifications and sub-classifications, or change their colour or icon. Each is also the folder its notes are filed in |
 | `define_connector_types` | Add connector types, or change their colour, arrow, pull (1 tightest to 5 loosest) or style |
 | `define_properties` | Add properties to the project's list, or change their label, format or options (a rating, yes/no, a date). A property a node carries joins the list as text by itself |
@@ -78,6 +79,20 @@ when you open another, with no restart. To pin it to one project instead, add
 
 The content is moved, never copied, so exactly one copy of any text survives.
 
+### Prepare a page
+
+Every note is also a page in Filamental's Publisher. These set how it looks. They never change its
+words, and none of them shares or publishes anything: that is always your own step, in the app.
+
+| Tool | What it does |
+|---|---|
+| `read_page` | A page as numbered blocks: what each one is, how it looks now, its columns and cover, and the project's page style |
+| `format_page` | Set the look of the blocks you name: panels, alignment, columns, cards, dividers, table cell colours, picture width and caption. Moves or removes the cover |
+| `add_picture` | Copy a picture from your computer into a page, for its text or as its cover. It never downloads one |
+| `set_project_style` | The fonts, text size, page width and colours every page in the project shares |
+
+A page open in Filamental shows the changes as they are made.
+
 ### Guides
 
 | Tool | What it does |
@@ -89,7 +104,8 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so your 
 read-only tools from the ones that change or delete content.
 
 On Filamental's free plan a project holds 20 nodes, not counting bridges, and that includes nodes
-an AI creates: `create_node` says so when a project is full. Pro has no limit.
+an AI creates: `create_node` says so when a project is full. You can have as many projects as you
+like. Pro has no limit.
 
 ---
 

@@ -17,6 +17,10 @@ import { INSTRUCTIONS } from './briefing.generated.js'
 // route the assistant finds is the route the app lights.
 import { shortestPath, type Adjacency } from './graphAlgorithms.generated.js'
 import { buildStructureSection } from './structureReport.generated.js'
+import {
+  addPicture, formatPage, readPage, setProjectStyle,
+  ALIGNMENTS, BACKGROUNDS, CARDS, DIVIDERS, FONTS, PAGE_WIDTHS, TEXT_SIZES, type PageNote,
+} from './page.js'
 import Database from 'better-sqlite3'
 import * as yaml from 'js-yaml'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -39,6 +43,8 @@ interface RelationshipRecord {
   direction: string
   label?: string | null
   influence?: string | null
+  /** Its place in the Publisher's reading order, set by the user in the app. */
+  order?: number | null
   properties?: Record<string, string>
 }
 
@@ -59,6 +65,8 @@ interface NodeRecord {
   has_notes: boolean
   display_name?: string | null
   category?: string | null
+  cover_image?: string | null
+  cover_position_y?: number | null
 }
 
 // ── FTS query builder ─────────────────────────────────────────────────────────
@@ -137,6 +145,7 @@ function frontmatterFor(node: NodeRecord): Record<string, unknown> {
       }
       if (r.label != null) rel['label'] = r.label
       if (r.influence != null) rel['influence'] = r.influence
+      if (r.order != null) rel['order'] = r.order
       return rel
     }),
     attachments: node.attachments,
@@ -147,6 +156,8 @@ function frontmatterFor(node: NodeRecord): Record<string, unknown> {
 
   if (node.display_name != null) frontmatter['display_name'] = node.display_name
   if (node.category != null) frontmatter['category'] = node.category
+  if (node.cover_image) frontmatter['cover_image'] = node.cover_image
+  if (node.cover_image && node.cover_position_y != null) frontmatter['cover_position_y'] = node.cover_position_y
   return frontmatter
 }
 
@@ -157,12 +168,13 @@ function serialiseMarkdown(node: NodeRecord, body: string): string {
 
 /**
  * The front-matter keys frontmatterFor writes. Every other key in a note belongs to someone
- * else (Obsidian's tags and aliases, the app's cover image, the user's own fields) and is never
+ * else (Obsidian's tags and aliases, the user's own fields) and is never
  * ours to drop: people work on the same folder in Obsidian, in the app and through here.
  */
 const OWNED_KEYS = new Set([
   'id', 'name', 'display_name', 'type', 'status', 'created', 'modified', 'modified_by', 'version',
   'properties', 'relationships', 'attachments', 'composition_mode', 'child_view_id', 'has_notes', 'category',
+  'cover_image', 'cover_position_y',
 ])
 
 /**
@@ -254,6 +266,7 @@ export function parseMarkdownFile(filePath: string): { node: NodeRecord; body: s
     }
     if (rel['label'] != null) out.label = String(rel['label'])
     if (rel['influence'] != null) out.influence = String(rel['influence'])
+    if (typeof rel['order'] === 'number') out.order = rel['order']
     return out
   })
 
@@ -276,6 +289,8 @@ export function parseMarkdownFile(filePath: string): { node: NodeRecord; body: s
 
   if (fm['display_name'] != null) node.display_name = String(fm['display_name'])
   if (fm['category'] != null) node.category = String(fm['category'])
+  if (fm['cover_image']) node.cover_image = String(fm['cover_image'])
+  if (typeof fm['cover_position_y'] === 'number') node.cover_position_y = fm['cover_position_y']
 
   return { node, body }
 }
@@ -418,9 +433,9 @@ function upsertEntity(db: Database.Database, node: NodeRecord, filePath: string,
     const edgeId = `${node.id}__${rel.target}__${rel.rel_type}`
     db.prepare(
       `INSERT OR IGNORE INTO relationships
-         (edge_id, source_id, target_id, rel_type, direction, label, influence, properties_json)
+         (edge_id, source_id, target_id, rel_type, direction, label, influence, edge_order, properties_json)
        VALUES
-         (@edge_id, @source_id, @target_id, @rel_type, @direction, @label, @influence, @properties_json)`,
+         (@edge_id, @source_id, @target_id, @rel_type, @direction, @label, @influence, @edge_order, @properties_json)`,
     ).run({
       edge_id: edgeId,
       source_id: node.id,
@@ -429,6 +444,7 @@ function upsertEntity(db: Database.Database, node: NodeRecord, filePath: string,
       direction: rel.direction,
       label: rel.label ?? null,
       influence: rel.influence ?? null,
+      edge_order: rel.order ?? null,
       properties_json: JSON.stringify(rel.properties ?? {}),
     })
   }
@@ -666,6 +682,20 @@ export const TOOLS = [
     inputSchema: {
       type: 'object' as const,
       properties: {},
+    },
+  },
+  {
+    name: 'create_project',
+    annotations: { title: 'Create project', ...WRITES },
+    description:
+      'Make a new, empty project and open it in Filamental, starting Filamental if it is closed. Only when the user ' +
+      'wants a new project: agree the name with them first. It goes in their Filamental folder, inside Documents, and ' +
+      'they can move it from the Projects window later. The project that was open is left as it is, and every tool works ' +
+      'on the new one from then on. It starts with no categories: define them next. Returns { name, path }.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { name: { type: 'string', description: 'The project\'s name, which its folder takes too' } },
+      required: ['name'],
     },
   },
   {
@@ -978,6 +1008,138 @@ export const TOOLS = [
       'holds. Needed only when reading or writing project files directly rather than ' +
       'through these tools.',
     inputSchema: { type: 'object' as const, properties: {} },
+  },
+  {
+    name: 'read_page',
+    annotations: { title: 'Read page', ...READ_ONLY },
+    description:
+      'See a note as the page it makes in the Publisher: every block numbered in reading order, with its kind, ' +
+      'the start of its text and how it looks now, plus its columns, its cover and the project\'s page style. ' +
+      'Call it before format_page, which needs these numbers and this version.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { id: { type: 'string', description: 'Node UUID' } },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'format_page',
+    annotations: { title: 'Format page', ...REPLACES_OR_DELETES },
+    description:
+      'Set how a page looks in the Publisher. The words stay as they are: change those with update_node first, then read_page, ' +
+      'then format. Only the blocks you name change; null clears a setting. Neighbouring blocks with the same ' +
+      'background join into one panel, which is how to make a callout or a section stand out. A light touch reads best: ' +
+      'a panel or two, one divider style, columns where things are compared. ' +
+      'Sharing or publishing a page is always done by the user, in the app. Returns the page as read_page does.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        id:      { type: 'string', description: 'Node UUID' },
+        version: { type: 'string', description: 'The version read_page gave, so the numbers are sure to match the words' },
+        blocks: {
+          type: 'array',
+          description: 'The blocks to change, by number',
+          items: {
+            type: 'object',
+            properties: {
+              n:          { type: 'integer', description: 'The block\'s number in read_page' },
+              background: { type: ['string', 'null'], enum: [...BACKGROUNDS, null], description: 'A soft panel behind it. Text, headings, list items, quotes and pictures' },
+              align:      { type: ['string', 'null'], enum: [...ALIGNMENTS, null], description: 'Text, headings, list items, pictures, players and cards' },
+              divider:    { type: ['string', 'null'], enum: [...DIVIDERS, null], description: 'For a divider: how the line is drawn' },
+              width:      { type: ['integer', 'null'], description: 'For a picture or a video player: its width in pixels. null is its own size, or the full column for a player' },
+              caption:    { type: ['string', 'null'], description: 'For a picture: words under it' },
+              card:       { type: ['string', 'null'], enum: [...CARDS, null], description: 'For a line that is only a link (can_be_card): show it as a card. null makes it a plain link again' },
+              cells: {
+                type: 'array',
+                description: 'For a table: cells to colour. Leave out row for a whole column, or column for a whole row. Row 1 is the first row shown',
+                items: {
+                  type: 'object',
+                  properties: {
+                    row:        { type: 'integer' },
+                    column:     { type: 'integer' },
+                    background: { type: ['string', 'null'], enum: [...BACKGROUNDS, null] },
+                    text_color: { type: ['string', 'null'], enum: [...BACKGROUNDS, null] },
+                  },
+                },
+              },
+            },
+            required: ['n'],
+          },
+        },
+        columns: {
+          type: 'array',
+          description: 'Blocks set side by side, for the whole page: this list replaces the columns there now, and [] removes them. Leave it out to keep them. Only blocks that aren\'t inside a list item count.',
+          items: {
+            type: 'object',
+            properties: {
+              from:    { type: 'integer', description: 'The number of the first block' },
+              columns: {
+                type: 'array',
+                description: '2 to 4 columns, left to right, taking the blocks in order from there',
+                items: {
+                  type: 'object',
+                  properties: {
+                    blocks: { type: 'integer', description: 'How many blocks it holds (default 1)' },
+                    width:  { type: 'number', description: 'Its share of the width: 1 for equal columns, 2 for twice as wide' },
+                  },
+                },
+              },
+            },
+            required: ['from', 'columns'],
+          },
+        },
+        cover_position: { type: 'number', description: 'Which part of the cover shows: 0 is the top of the picture, 50 the middle, 100 the bottom' },
+        remove_cover:   { type: 'boolean', description: 'Take the cover off. The file is kept' },
+        start_over:     { type: 'boolean', description: 'Clear the look of every block first, columns included' },
+      },
+      required: ['id', 'version'],
+    },
+  },
+  {
+    name: 'add_picture',
+    annotations: { title: 'Add picture', ...WRITES },
+    description:
+      'Copy a picture from this computer into a page: its cover, or one to place in the text. ' +
+      'For the text it returns the markdown line, which you then put in the note with update_node. ' +
+      'It takes a file already on this computer (PNG, JPEG, WebP, GIF or AVIF, up to 25 MB) and never downloads one. ' +
+      'Only use pictures the user gave you or pointed you to.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        id:   { type: 'string', description: 'Node UUID' },
+        path: { type: 'string', description: 'The whole path of the picture' },
+        as:   { type: 'string', enum: ['picture', 'cover'], description: 'Where it goes (default picture)' },
+        alt:  { type: 'string', description: 'For a picture in the text: what it shows, in a few words' },
+        cover_position: { type: 'number', description: 'For a cover: which part shows, 0 (top) to 100 (bottom). Default 50' },
+      },
+      required: ['id', 'path'],
+    },
+  },
+  {
+    name: 'set_project_style',
+    annotations: { title: 'Set project style', ...REPLACES_OR_DELETES },
+    description:
+      'Set the look every page of the project shares: fonts, text size, width and colours. It changes all of them, so agree it with the user first. ' +
+      'Only what you pass changes; null puts one back to the default. Colours are hex. Keep text easy to read on the paper. ' +
+      'Returns the style as it now is.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        font:          { type: ['string', 'null'], enum: [...FONTS, null], description: 'The text' },
+        title_font:    { type: ['string', 'null'], enum: [...FONTS, null], description: 'The page title. null: the same as the text' },
+        text_size:     { type: ['string', 'null'], enum: [...Object.keys(TEXT_SIZES), null] },
+        page_width:    { type: ['string', 'null'], enum: [...Object.keys(PAGE_WIDTHS), null] },
+        title:         { type: ['string', 'null'], description: 'Colour of the page title' },
+        headings:      { type: ['string', 'object', 'null'], description: 'Colour of headings, or a gradient { from, to, angle }' },
+        text:          { type: ['string', 'null'], description: 'Colour of the text' },
+        links:         { type: ['string', 'null'], description: 'Colour of links' },
+        paper:         { type: ['string', 'null'], description: 'Colour of the page itself' },
+        backdrop:      { type: ['string', 'object', 'null'], description: 'Colour behind the page, or a gradient { from, to, angle }' },
+        paper_opacity: { type: ['integer', 'null'], description: '0 to 100: how solid the paper is over the backdrop' },
+        paper_corners: { type: ['string', 'null'], enum: ['rounded', 'sharp', null] },
+        title_rule:    { type: ['boolean', 'null'], description: 'A thin line under the title' },
+      },
+    },
   },
   {
     name: 'extract_section',
@@ -1834,17 +1996,19 @@ export function stripFrontmatter(raw: string): string {
  * having to install anything. The directory belongs to the app rather than this
  * package, so absence is an expected state, not a failure.
  */
-export function readReferenceDoc(filename: string, label: string): unknown {
-  const path = join(helpWorldDir(), filename)
+export function readReferenceDoc(filename: string, label: string, dir = helpWorldDir()): unknown {
   try {
-    return { filename, content: stripFrontmatter(readFileSync(path, 'utf-8')) }
+    // Help is sorted into folders, and a page can move between them, so it's found by name.
+    // What the app keeps of its own there (.filamental) is not help.
+    const found = readdirSync(dir, { recursive: true, encoding: 'utf-8' }).find((p) => !p.startsWith('.') && basename(p) === filename)
+    return { filename, content: stripFrontmatter(readFileSync(join(dir, found ?? filename), 'utf-8')) }
   } catch {
     return {
       filename,
       content: null,
       error:
         `The ${label} is not available. It ships with the Filamental desktop app ` +
-        `and is expected at ${path}. Continue using the tool descriptions and the ` +
+        `and is expected in ${dir}. Continue using the tool descriptions and the ` +
         `server instructions, which cover the essentials.`,
     }
   }
@@ -2223,6 +2387,10 @@ export function toolUpdateNode(
   if (Array.isArray(args.relationships)) {
     const next = parseRelationships(args.relationships as unknown[])
     assertConnectorTypes(vaultPath, next.map(r => r.rel_type), existingNode.relationships.map(r => r.rel_type))
+    // The list replaces the links, and the tool has no word for reading order, so a link that stays keeps its place.
+    for (const rel of next) {
+      rel.order = existingNode.relationships.find(r => r.target === rel.target && r.rel_type === rel.rel_type)?.order
+    }
     existingNode.relationships = next
   }
   if (typeof args.notes === 'string') {
@@ -2805,6 +2973,61 @@ export function toolInlineSection(
   }
 }
 
+// ── Pages (page.ts) ───────────────────────────────────────────────────────────
+
+/** A node's note as a page: where it is, what it says, and which names are pages. */
+function openPage(db: Database.Database, args: Record<string, unknown>) {
+  const id = String(args.id ?? '').trim()
+  const row = db.prepare('SELECT file_path FROM entities WHERE id = ?').get(id) as Row | undefined
+  if (!row) throw new McpError(ErrorCode.InvalidParams, `Node not found: ${id}`)
+  const filePath = notePathForWrite(db, id, str(row['file_path']))
+  if (!filePath.toLowerCase().endsWith('.md')) {
+    throw new McpError(ErrorCode.InvalidParams, 'That node is a file (a picture, a PDF), so it has no page of its own.')
+  }
+  const { node, body } = readNoteForWrite(filePath)
+  const names = new Set((db.prepare('SELECT name FROM entities').all() as Row[]).map(r => str(r['name']).toLowerCase()))
+  const note: PageNote = { id, name: node.name, body, cover_image: node.cover_image, cover_position_y: node.cover_position_y }
+  return { filePath, node, body, note, resolves: (name: string) => names.has(name.toLowerCase()) }
+}
+
+function saveCover(db: Database.Database, page: ReturnType<typeof openPage>, file: string | null, position: unknown): void {
+  const at = Number(position ?? page.node.cover_position_y ?? 50)
+  if (!Number.isFinite(at) || at < 0 || at > 100) {
+    throw new McpError(ErrorCode.InvalidParams, 'cover_position must be from 0 (top of the picture) to 100 (bottom).')
+  }
+  page.note.cover_image      = page.node.cover_image      = file
+  page.note.cover_position_y = page.node.cover_position_y = file ? at : null
+  writeNode(db, page.filePath, page.node, page.body)
+}
+
+export function toolReadPage(db: Database.Database, vaultPath: string, args: Record<string, unknown>): unknown {
+  const { note, resolves } = openPage(db, args)
+  return readPage(vaultPath, note, resolves)
+}
+
+export function toolFormatPage(db: Database.Database, vaultPath: string, args: Record<string, unknown>): unknown {
+  const page = openPage(db, args)
+  if (args.cover_position != null && !page.node.cover_image) {
+    throw new McpError(ErrorCode.InvalidParams, 'This page has no cover. Give it one with add_picture first.')
+  }
+  const result = formatPage(vaultPath, page.note, page.resolves, args)
+  if (args.remove_cover === true) saveCover(db, page, null, null)
+  else if (args.cover_position != null) saveCover(db, page, page.node.cover_image!, args.cover_position)
+  else return result
+  return readPage(vaultPath, page.note, page.resolves)
+}
+
+export function toolAddPicture(db: Database.Database, vaultPath: string, args: Record<string, unknown>): unknown {
+  const page = openPage(db, args)
+  const { file, cover } = addPicture(vaultPath, page.note, args)
+  if (cover) {
+    saveCover(db, page, file, args.cover_position ?? 50)
+    return { file, cover: true }
+  }
+  const alt = String(args.alt ?? '').replace(/[[\]\s]+/g, ' ').trim()
+  return { file, markdown: `![${alt}](${file})`, next: 'Put this line in the note with update_node, on a line of its own with a blank line either side.' }
+}
+
 // ── Connection briefing ───────────────────────────────────────────────────────
 
 // ── Server factory ────────────────────────────────────────────────────────────
@@ -2813,9 +3036,10 @@ export function createServer(
   getDb: () => Database.Database,
   getVaultPath: () => string,
   getSchemaHint: () => string | null,
+  createProject?: (name: string) => Promise<unknown>,
 ): Server {
   const server = new Server(
-    { name: 'filamental', version: '0.2.21' },
+    { name: 'filamental', version: '0.2.22' },
     // `instructions` is delivered in the initialize response and surfaced to the
     // model by the client, so the user does not have to install anything for the
     // assistant to know how a Filamental space works.
@@ -2827,6 +3051,11 @@ export function createServer(
   server.setRequestHandler(CallToolRequestSchema, async request => {
     const { name, arguments: args = {} } = request.params
     const a = args as Record<string, unknown>
+
+    // Before the open project is looked for: there may not be one yet.
+    if (name === 'create_project' && createProject) {
+      return { content: [{ type: 'text' as const, text: JSON.stringify(await createProject(str(a.name)), null, 2) }] }
+    }
 
     // Resolve db and vaultPath fresh on every call so vault switches are transparent
     const db        = getDb()
@@ -2861,6 +3090,10 @@ export function createServer(
         case 'read_format_reference':
           result = readReferenceDoc('filamental_format_reference.md', 'format reference')
           break
+        case 'read_page':            result = toolReadPage(db, vaultPath, a);            break
+        case 'format_page':          result = toolFormatPage(db, vaultPath, a);          break
+        case 'add_picture':          result = toolAddPicture(db, vaultPath, a);          break
+        case 'set_project_style':    result = setProjectStyle(vaultPath, a);             break
         case 'extract_section':      result = toolExtractSection(db, vaultPath, a);      break
         case 'inline_section':       result = toolInlineSection(db, a);                  break
         default:
